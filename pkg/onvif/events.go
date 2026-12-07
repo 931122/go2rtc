@@ -2,6 +2,7 @@ package onvif
 
 import (
 	"fmt"
+	"html"
 	"time"
 )
 
@@ -60,7 +61,7 @@ func CreatePullPointSubscriptionResponse(subAddr string, now, termination time.T
 	<wsnt:CurrentTime>%s</wsnt:CurrentTime>
 	<wsnt:TerminationTime>%s</wsnt:TerminationTime>
 </tev:CreatePullPointSubscriptionResponse>`,
-		subAddr,
+		html.EscapeString(subAddr),
 		now.UTC().Format(time.RFC3339),
 		termination.UTC().Format(time.RFC3339),
 	)
@@ -106,7 +107,7 @@ func PullMessagesResponse(now, termination time.Time, events []MotionEvent) []by
 	</wsnt:NotificationMessage>`,
 			ts.UTC().Format(time.RFC3339),
 			op,
-			ev.Stream,
+			html.EscapeString(ev.Stream),
 			val,
 		)
 	}

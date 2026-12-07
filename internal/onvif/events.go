@@ -125,21 +125,23 @@ func cleanupExpiredSubsLocked(now time.Time) {
 }
 
 func enqueueInitialStatesLocked(sub *pullPointSub, now time.Time) {
-	if len(streamMotionStat) > 0 {
-		for name, active := range streamMotionStat {
-			sub.push(onvif.MotionEvent{
-				Stream:    name,
-				Motion:    active,
-				Operation: "Initialized",
-				Time:      now,
-			})
-		}
-		return
-	}
+	seen := map[string]bool{}
 	for _, name := range sortedStreamNames() {
+		seen[name] = true
 		sub.push(onvif.MotionEvent{
 			Stream:    name,
-			Motion:    false,
+			Motion:    streamMotionStat[name],
+			Operation: "Initialized",
+			Time:      now,
+		})
+	}
+	for name, active := range streamMotionStat {
+		if seen[name] {
+			continue
+		}
+		sub.push(onvif.MotionEvent{
+			Stream:    name,
+			Motion:    active,
 			Operation: "Initialized",
 			Time:      now,
 		})

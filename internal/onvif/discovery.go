@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"fmt"
+	"html"
 	"net"
 	"strconv"
 	"strings"
@@ -35,6 +36,16 @@ func startDiscovery() {
 	}
 }
 
+func isVirtualInterface(name string) bool {
+	lower := strings.ToLower(name)
+	for _, prefix := range []string{"docker", "br-", "veth", "hassio", "virbr", "cni", "flannel", "kube", "podman", "cilium", "tailscale", "wg"} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func lanMulticastInterfaces() []net.Interface {
 	all, err := net.Interfaces()
 	if err != nil {
@@ -45,7 +56,7 @@ func lanMulticastInterfaces() []net.Interface {
 		if ifi.Flags&net.FlagUp == 0 || ifi.Flags&net.FlagMulticast == 0 || ifi.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		if strings.HasPrefix(ifi.Name, "docker") || strings.HasPrefix(ifi.Name, "br-") || strings.HasPrefix(ifi.Name, "veth") {
+		if isVirtualInterface(ifi.Name) {
 			continue
 		}
 		addrs, err := ifi.Addrs()
@@ -170,7 +181,7 @@ func buildProbeMatch(relatesTo, devUUID, localIP string, apiPort int) []byte {
 	xaddr := "http://" + net.JoinHostPort(localIP, strconv.Itoa(apiPort)) + "/onvif/device_service"
 	relatesTag := ""
 	if relatesTo != "" {
-		relatesTag = "\n\t\t<a:RelatesTo>" + relatesTo + "</a:RelatesTo>"
+		relatesTag = "\n\t\t<a:RelatesTo>" + html.EscapeString(relatesTo) + "</a:RelatesTo>"
 	}
 	msg := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dn="http://www.onvif.org/ver10/network/wsdl" xmlns:tds="http://www.onvif.org/ver10/device/wsdl">

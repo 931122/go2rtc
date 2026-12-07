@@ -216,6 +216,11 @@ func (d *lanMotionDevice) run() {
 		if err != nil {
 			failCount++
 			d.recordError(err)
+			if failCount >= 10 {
+				// Device token may have rotated after re-pairing; clear cache once to self-heal.
+				d.clearToken()
+				failCount = 0
+			}
 			sleep := lanMotionPollInterval
 			if failCount >= 3 {
 				sleep = 5 * time.Second
@@ -228,6 +233,12 @@ func (d *lanMotionDevice) run() {
 		d.updatePeopleNumber(count, time.Now().UTC())
 		time.Sleep(lanMotionPollInterval)
 	}
+}
+
+func (d *lanMotionDevice) clearToken() {
+	d.mu.Lock()
+	d.tokenHex = ""
+	d.mu.Unlock()
 }
 
 func (d *lanMotionDevice) recordError(err error) {

@@ -9,7 +9,7 @@ arch:
   - armv7
 init: false
 host_network: true
-webui: "http://[HOST]:1984/"
+webui: "http://[HOST]:[PORT:1984]/"
 panel_icon: "mdi:cctv"
 map:
   - homeassistant_config:rw

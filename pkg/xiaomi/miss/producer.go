@@ -1,20 +1,82 @@
 package miss
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
+	"math/bits"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/AlexxIT/go2rtc/pkg/core"
 	"github.com/AlexxIT/go2rtc/pkg/h264"
 	"github.com/AlexxIT/go2rtc/pkg/h264/annexb"
 	"github.com/AlexxIT/go2rtc/pkg/h265"
+	"github.com/AlexxIT/go2rtc/pkg/xiaomi/crypto"
 	"github.com/pion/rtp"
 )
 
 type Producer struct {
 	core.Connection
 	client *Client
+
+	mu        sync.Mutex
+	onClose   func()
+	closeOnce sync.Once
+	motorResp []byte
+}
+
+func (p *Producer) Client() *Client {
+	return p.client
+}
+
+func (p *Producer) OnClose(fn func()) {
+	p.mu.Lock()
+	p.onClose = fn
+	p.mu.Unlock()
+}
+
+func (p *Producer) triggerClose() {
+	p.closeOnce.Do(func() {
+		p.mu.Lock()
+		fn := p.onClose
+		p.mu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	})
+}
+
+func (p *Producer) LastMotorResp() []byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return bytes.Clone(p.motorResp)
+}
+
+func (p *Producer) handleControlCmd(cmd uint32, data []byte) {
+	if cmd == cmdEncoded || bits.ReverseBytes32(cmd) == cmdEncoded {
+		if len(data) < 8 || len(p.client.key) != 32 {
+			return
+		}
+		dec, err := crypto.Decode(data, p.client.key)
+		if err != nil || len(dec) <= 4 {
+			return
+		}
+		innerBE := binary.BigEndian.Uint32(dec[:4])
+		innerLE := binary.LittleEndian.Uint32(dec[:4])
+		if innerBE == cmdMotorRes || innerLE == cmdMotorRes {
+			p.mu.Lock()
+			p.motorResp = bytes.Clone(bytes.TrimRight(dec[4:], "\x00"))
+			p.mu.Unlock()
+		}
+		return
+	}
+	if cmd == cmdMotorRes || bits.ReverseBytes32(cmd) == cmdMotorRes {
+		p.mu.Lock()
+		p.motorResp = bytes.Clone(bytes.TrimRight(data, "\x00"))
+		p.mu.Unlock()
+	}
 }
 
 func Dial(rawURL string) (core.Producer, error) {
@@ -128,6 +190,20 @@ func probe(client *Client, audio bool) ([]*core.Media, error) {
 const timestamp40ms = 48000 * 0.040
 
 func (p *Producer) Start() error {
+	defer p.triggerClose()
+
+	// Drain incoming control messages (e.g. 0x0113 motor resp, 0x0114 network status)
+	// so ch0 never stalls the CS2 worker loop, while caching the latest motor response.
+	go func() {
+		for {
+			cmd, data, err := p.client.ReadCommand()
+			if err != nil {
+				return
+			}
+			p.handleControlCmd(cmd, data)
+		}
+	}()
+
 	var audioTS uint32
 
 	for {
@@ -197,7 +273,10 @@ func (p *Producer) Start() error {
 }
 
 func (p *Producer) Stop() error {
-	_ = p.client.StopMedia()
+	p.triggerClose()
+	if p.client != nil {
+		_ = p.client.StopMedia()
+	}
 	return p.Connection.Stop()
 }
 

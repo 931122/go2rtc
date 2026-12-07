@@ -22,15 +22,17 @@ func Dial(host, transport string) (*Conn, error) {
 
 	// Channel 2 - media. Some devices (hub mxiang.camera.mwc10) send audio
 	// on channel 3, so it shares the output queue with channel 2.
-	media := newDataChannel(250, 100)
-	audio := newDataChannel(250, -1)
+	// Larger reorder window (512) prevents dropping 4K HEVC I-frame fragments,
+	// while tighter popBuf (80) avoids multi-second frame queuing latency.
+	media := newDataChannel(512, 80)
+	audio := newDataChannel(512, -1)
 	audio.popBuf = media.popBuf
 
 	c := &Conn{
 		Conn:  conn,
 		isTCP: isTCP,
 		channels: [4]*dataChannel{
-			newDataChannel(0, 10), nil, media, audio,
+			newDataChannel(0, 64), nil, media, audio,
 		},
 	}
 	go c.worker()
@@ -50,7 +52,7 @@ type Conn struct {
 	channels [dataChannels]*dataChannel
 
 	cmdMu  sync.Mutex
-	cmdAck func()
+	cmdAck atomic.Pointer[func()]
 }
 
 const (
@@ -181,8 +183,8 @@ func (c *Conn) worker() {
 			_, _ = c.Conn.Write([]byte{magic, msgPong, 0, 0})
 		case msgPong, msgP2PRdyUDP, msgP2PRdyTCP, msgClose, msgCloseAck: // skip it
 		case msgDrwAck: // only for UDP
-			if c.cmdAck != nil {
-				c.cmdAck()
+			if ack := c.cmdAck.Load(); ack != nil {
+				(*ack)()
 			}
 		default:
 			fmt.Printf("%s: unknown msg: %x\n", "cs2", buf[:n])
@@ -245,10 +247,12 @@ func (c *Conn) WriteCommand(cmd uint32, data []byte) error {
 	timeout := time.NewTicker(time.Second)
 	defer timeout.Stop()
 
-	c.cmdAck = func() {
+	ackFn := func() {
 		repeat.Store(0)
 		timeout.Reset(1)
 	}
+	c.cmdAck.Store(&ackFn)
+	defer c.cmdAck.Store(nil)
 
 	for {
 		if _, err := c.Conn.Write(req); err != nil {
@@ -342,6 +346,8 @@ func newUDPConn(host string, port int) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	_ = conn.SetReadBuffer(2 * 1024 * 1024)
 
 	return &udpConn{UDPConn: conn, addr: addr}, nil
 }
@@ -488,7 +494,17 @@ func (c *dataChannel) Push(b []byte) error {
 		select {
 		case c.popBuf <- c.waitData[:c.waitSize]:
 		default:
-			//return fmt.Errorf("pop buffer is full")
+			// For control channel (pushSize == 0), drop oldest item to avoid stalling worker.
+			if c.pushSize == 0 {
+				select {
+				case <-c.popBuf:
+				default:
+				}
+				select {
+				case c.popBuf <- c.waitData[:c.waitSize]:
+				default:
+				}
+			}
 		}
 
 		c.waitData = c.waitData[c.waitSize:]

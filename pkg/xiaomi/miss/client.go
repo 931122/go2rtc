@@ -223,6 +223,13 @@ func (c *Client) StartSpeaker() error {
 	return c.WriteCommand(data)
 }
 
+// MotorControl sends a raw JSON motor/PTZ payload via MISS cmdMotorReq (0x0112).
+func (c *Client) MotorControl(payload []byte) error {
+	data := binary.BigEndian.AppendUint32(nil, cmdMotorReq)
+	data = append(data, payload...)
+	return c.WriteCommand(data)
+}
+
 // SpeakerCodec if the camera model has a non-standard two-way codec.
 func (c *Client) SpeakerCodec() uint32 {
 	switch c.model {

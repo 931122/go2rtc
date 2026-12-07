@@ -130,3 +130,44 @@ func TestWorkerKnownChannelUDP(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, payload, got)
 }
+
+func TestControlChannelDropsOldestWhenFull(t *testing.T) {
+	ch := newDataChannel(0, 2)
+	for _, msg := range []string{"m1", "m2", "m3"} {
+		body := make([]byte, 4+len(msg))
+		binary.BigEndian.PutUint32(body, uint32(len(msg)))
+		copy(body[4:], msg)
+		require.NoError(t, ch.Push(body))
+	}
+
+	got1, ok := ch.Pop()
+	require.True(t, ok)
+	require.Equal(t, []byte("m2"), got1)
+
+	got2, ok := ch.Pop()
+	require.True(t, ok)
+	require.Equal(t, []byte("m3"), got2)
+}
+
+func TestWriteCommandAckConcurrentNoRace(t *testing.T) {
+	c, conn := newTestConn(t, false)
+
+	// Simulate rapid ACK replies from peer while WriteCommand is called concurrently.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 256)
+		for i := 0; i < 10; i++ {
+			_, err := conn.Read(buf)
+			if err != nil {
+				return
+			}
+			writeConn(t, conn, []byte{magic, msgDrwAck, 0, 6, magicDrw, 0, 0, 1, 0, byte(i)})
+		}
+	}()
+
+	for i := 0; i < 10; i++ {
+		require.NoError(t, c.WriteCommand(0x112, []byte(`{"operation":1}`)))
+	}
+	<-done
+}

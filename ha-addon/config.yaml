@@ -1,6 +1,6 @@
 name: "go2rtc (Xiaomi Enhanced)"
 description: "Customized go2rtc with Xiaomi PC02 CS2/PTZ, LAN miio AI human-motion detection, and full ONVIF Server (WS-Discovery/PTZ/Events)"
-version: "2026.12.07-bffcd67d.2"
+version: "2026.12.07.2552"
 slug: "go2rtc_xiaomi"
 url: "https://github.com/931122/go2rtc"
 arch:

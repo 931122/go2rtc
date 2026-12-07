@@ -104,12 +104,14 @@ func serveDiscoveryOnInterface(ifi *net.Interface, apiPort int) {
 		}
 
 		relatesTo := onvif.FindTagValue(msg, "MessageID")
-		resp := buildProbeMatch(relatesTo, deviceUUID(localIP, ifi), localIP, apiPort)
-		if _, err = conn.WriteToUDP(resp, remoteAddr); err != nil {
-			log.Debug().Err(err).Str("remote", remoteAddr.String()).Msg("[onvif] ws-discovery reply failed")
-			continue
+		for _, target := range getDiscoveryTargets(localIP, ifi, apiPort) {
+			resp := buildProbeMatchWithMeta(relatesTo, target.UUID, localIP, target.Port, target.Name, target.Model)
+			if _, err = conn.WriteToUDP(resp, remoteAddr); err != nil {
+				log.Debug().Err(err).Str("remote", remoteAddr.String()).Str("camera", target.Name).Msg("[onvif] ws-discovery reply failed")
+				continue
+			}
+			log.Debug().Str("remote", remoteAddr.String()).Str("xaddr", localIP).Int("port", target.Port).Str("camera", target.Name).Msg("[onvif] ws-discovery probe match sent")
 		}
-		log.Debug().Str("remote", remoteAddr.String()).Str("xaddr", localIP).Msg("[onvif] ws-discovery probe match sent")
 	}
 }
 
@@ -178,11 +180,17 @@ func deviceUUID(localIP string, ifi *net.Interface) string {
 }
 
 func buildProbeMatch(relatesTo, devUUID, localIP string, apiPort int) []byte {
-	xaddr := "http://" + net.JoinHostPort(localIP, strconv.Itoa(apiPort)) + "/onvif/device_service"
+	return buildProbeMatchWithMeta(relatesTo, devUUID, localIP, apiPort, "go2rtc", "go2rtc")
+}
+
+func buildProbeMatchWithMeta(relatesTo, devUUID, localIP string, port int, name, model string) []byte {
+	xaddr := "http://" + net.JoinHostPort(localIP, strconv.Itoa(port)) + "/onvif/device_service"
 	relatesTag := ""
 	if relatesTo != "" {
 		relatesTag = "\n\t\t<a:RelatesTo>" + html.EscapeString(relatesTo) + "</a:RelatesTo>"
 	}
+	scopeName := html.EscapeString(scopeSegment(name))
+	scopeModel := html.EscapeString(scopeSegment(model))
 	msg := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dn="http://www.onvif.org/ver10/network/wsdl" xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
 	<s:Header>
@@ -197,12 +205,12 @@ func buildProbeMatch(relatesTo, devUUID, localIP string, apiPort int) []byte {
 					<a:Address>urn:uuid:%s</a:Address>
 				</a:EndpointReference>
 				<d:Types>dn:NetworkVideoTransmitter tds:Device</d:Types>
-				<d:Scopes>onvif://www.onvif.org/type/video_encoder onvif://www.onvif.org/type/audio_encoder onvif://www.onvif.org/type/ptz onvif://www.onvif.org/Profile/Streaming onvif://www.onvif.org/Profile/S onvif://www.onvif.org/name/go2rtc onvif://www.onvif.org/hardware/go2rtc</d:Scopes>
+				<d:Scopes>onvif://www.onvif.org/type/video_encoder onvif://www.onvif.org/type/audio_encoder onvif://www.onvif.org/type/ptz onvif://www.onvif.org/Profile/Streaming onvif://www.onvif.org/Profile/S onvif://www.onvif.org/name/%s onvif://www.onvif.org/hardware/%s</d:Scopes>
 				<d:XAddrs>%s</d:XAddrs>
 				<d:MetadataVersion>1</d:MetadataVersion>
 			</d:ProbeMatch>
 		</d:ProbeMatches>
 	</s:Body>
-</s:Envelope>`, onvif.UUID(), relatesTag, devUUID, xaddr)
+</s:Envelope>`, onvif.UUID(), relatesTag, devUUID, scopeName, scopeModel, xaddr)
 	return []byte(msg)
 }

@@ -66,16 +66,6 @@ jobs:
           echo "Running Xiaomi & ONVIF unit tests (-race)..."
           go test -race ./pkg/xiaomi/... ./internal/xiaomi/... ./pkg/onvif/... ./internal/onvif/...
 
-          if [ -f ha-addon/config.yaml ]; then
-            UP_SHA=$(git rev-parse --short upstream/master)
-            NEW_VER="$(date -u +%Y.%m.%d)-${UP_SHA}"
-            sed -i -E "s|^version: .*|version: \"${NEW_VER}\"|" ha-addon/config.yaml
-            if ! git diff --quiet ha-addon/config.yaml; then
-              git add ha-addon/config.yaml
-              git commit --amend --no-edit
-            fi
-          fi
-
           git push origin master
           echo "updated=true" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -88,3 +78,33 @@ jobs:
     with:
       ref: ${{ needs.sync.outputs.sha }}
     secrets: inherit
+
+  bump-addon:
+    name: Bump Home Assistant Add-on Version
+    needs: [sync, publish]
+    if: needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v7
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Update ha-addon/config.yaml version after image push
+        run: |
+          set -euo pipefail
+          if [ ! -f ha-addon/config.yaml ]; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          COUNT=$(( $(git rev-list --count HEAD) + 1 ))
+          NEW_VER="$(date -u +%Y.%m.%d).${COUNT}"
+          sed -i -E "s|^version: .*|version: \"${NEW_VER}\"|" ha-addon/config.yaml
+          if ! git diff --quiet ha-addon/config.yaml; then
+            git add ha-addon/config.yaml
+            git commit -m "chore(ha-addon): bump version to ${NEW_VER} [skip ci]"
+            git push origin master
+          fi

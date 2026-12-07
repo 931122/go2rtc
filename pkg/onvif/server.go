@@ -2,6 +2,7 @@ package onvif
 
 import (
 	"bytes"
+	"html"
 	"regexp"
 	"time"
 )
@@ -246,7 +247,32 @@ func GetDeviceInformationResponse(manuf, model, firmware, serial string) []byte 
 	<tds:FirmwareVersion>%s</tds:FirmwareVersion>
 	<tds:SerialNumber>%s</tds:SerialNumber>
 	<tds:HardwareId>1.00</tds:HardwareId>
-</tds:GetDeviceInformationResponse>`, manuf, model, firmware, serial)
+</tds:GetDeviceInformationResponse>`,
+		html.EscapeString(manuf),
+		html.EscapeString(model),
+		html.EscapeString(firmware),
+		html.EscapeString(serial),
+	)
+	return e.Bytes()
+}
+
+func GetScopesResponse(name, hardware string) []byte {
+	if name == "" {
+		name = "go2rtc"
+	}
+	if hardware == "" {
+		hardware = name
+	}
+	e := NewEnvelope()
+	e.Appendf(`<tds:GetScopesResponse>
+	<tds:Scopes><tt:ScopeDef>Fixed</tt:ScopeDef><tt:ScopeItem>onvif://www.onvif.org/name/%s</tt:ScopeItem></tds:Scopes>
+	<tds:Scopes><tt:ScopeDef>Fixed</tt:ScopeDef><tt:ScopeItem>onvif://www.onvif.org/hardware/%s</tt:ScopeItem></tds:Scopes>
+	<tds:Scopes><tt:ScopeDef>Fixed</tt:ScopeDef><tt:ScopeItem>onvif://www.onvif.org/location/local</tt:ScopeItem></tds:Scopes>
+	<tds:Scopes><tt:ScopeDef>Fixed</tt:ScopeDef><tt:ScopeItem>onvif://www.onvif.org/Profile/Streaming</tt:ScopeItem></tds:Scopes>
+	<tds:Scopes><tt:ScopeDef>Fixed</tt:ScopeDef><tt:ScopeItem>onvif://www.onvif.org/Profile/S</tt:ScopeItem></tds:Scopes>
+	<tds:Scopes><tt:ScopeDef>Fixed</tt:ScopeDef><tt:ScopeItem>onvif://www.onvif.org/type/ptz</tt:ScopeItem></tds:Scopes>
+	<tds:Scopes><tt:ScopeDef>Fixed</tt:ScopeDef><tt:ScopeItem>onvif://www.onvif.org/type/Network_Video_Transmitter</tt:ScopeItem></tds:Scopes>
+</tds:GetScopesResponse>`, html.EscapeString(name), html.EscapeString(hardware))
 	return e.Bytes()
 }
 

@@ -15,10 +15,18 @@ import (
 type pullPointSub struct {
 	id          string
 	termination time.Time
+	allowed     map[string]bool
 	mu          sync.Mutex
 	queue       []onvif.MotionEvent
 	notify      chan struct{}
 	closed      bool
+}
+
+func (s *pullPointSub) allows(stream string) bool {
+	if len(s.allowed) == 0 {
+		return true
+	}
+	return s.allowed[stream]
 }
 
 func (s *pullPointSub) push(ev onvif.MotionEvent) {
@@ -105,7 +113,9 @@ func PublishMotionEvent(streamNames []string, motion bool) {
 	if len(events) > 0 {
 		for _, sub := range eventSubs {
 			for _, ev := range events {
-				sub.push(ev)
+				if sub.allows(ev.Stream) {
+					sub.push(ev)
+				}
 			}
 		}
 	}
@@ -127,6 +137,9 @@ func cleanupExpiredSubsLocked(now time.Time) {
 func enqueueInitialStatesLocked(sub *pullPointSub, now time.Time) {
 	seen := map[string]bool{}
 	for _, name := range sortedStreamNames() {
+		if !sub.allows(name) {
+			continue
+		}
 		seen[name] = true
 		sub.push(onvif.MotionEvent{
 			Stream:    name,
@@ -136,7 +149,7 @@ func enqueueInitialStatesLocked(sub *pullPointSub, now time.Time) {
 		})
 	}
 	for name, active := range streamMotionStat {
-		if seen[name] {
+		if seen[name] || !sub.allows(name) {
 			continue
 		}
 		sub.push(onvif.MotionEvent{
@@ -176,7 +189,7 @@ func parseTerminationDuration(raw string, def time.Duration) time.Duration {
 	return def
 }
 
-func handleEvents(r *http.Request, operation string, body []byte) ([]byte, bool) {
+func handleEvents(r *http.Request, operation string, body []byte, cam *virtualCamera) ([]byte, bool) {
 	now := time.Now().UTC()
 
 	switch operation {
@@ -189,6 +202,7 @@ func handleEvents(r *http.Request, operation string, body []byte) ([]byte, bool)
 		sub := &pullPointSub{
 			id:          core.RandString(16, 16),
 			termination: term,
+			allowed:     cam.allowedStreamMap(),
 			notify:      make(chan struct{}, 1),
 		}
 		eventMu.Lock()

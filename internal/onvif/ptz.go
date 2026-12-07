@@ -201,7 +201,10 @@ func streamConfigFor(name string) onvif.StreamConfig {
 }
 
 func allStreamConfigs() []onvif.StreamConfig {
-	names := sortedStreamNames()
+	return streamConfigsForNames(sortedStreamNames())
+}
+
+func streamConfigsForNames(names []string) []onvif.StreamConfig {
 	cfgs := make([]onvif.StreamConfig, len(names))
 	var wg sync.WaitGroup
 	for i, name := range names {
@@ -342,14 +345,14 @@ func isPTZCapabilitiesRequest(r *http.Request, body []byte) bool {
 	return false
 }
 
-func handlePTZ(operation string, body []byte) ([]byte, bool) {
+func handlePTZ(operation string, body []byte, cam *virtualCamera) ([]byte, bool) {
 	switch operation {
 	case onvif.PTZGetNodes:
 		return onvif.GetPTZNodesResponse(), true
 	case onvif.PTZGetNode:
 		return onvif.GetPTZNodeResponse(), true
 	case onvif.PTZGetConfigurations:
-		return onvif.GetPTZConfigurationsResponse(ptzStreamNames()), true
+		return onvif.GetPTZConfigurationsResponse(cam.ptzStreamNames()), true
 	case onvif.PTZGetConfiguration:
 		token := onvif.FindTagValue(body, "PTZConfigurationToken")
 		return onvif.GetPTZConfigurationResponse(token), true
@@ -420,13 +423,13 @@ func handlePTZ(operation string, body []byte) ([]byte, bool) {
 	case onvif.PTZAbsoluteMove, onvif.PTZGotoHomePosition:
 		return onvif.PTZEmptyResponse(operation), true
 	case "GetCompatibleConfigurations":
-		return onvif.GetPTZConfigurationsResponse(ptzStreamNames()), true
+		return onvif.GetPTZConfigurationsResponse(cam.ptzStreamNames()), true
 	case "GetUsers", "GetZeroConfiguration", "GetRelayOutputs":
 		e := onvif.NewEnvelope()
 		e.Appendf(`<tds:%sResponse />`, operation)
 		return e.Bytes(), true
 	case "GetVideoSourceConfigurationOptions":
-		return onvif.GetVideoSourceConfigurationOptionsResponse(allStreamConfigs()), true
+		return onvif.GetVideoSourceConfigurationOptionsResponse(cam.streamConfigs()), true
 	case "CreateProfile", "DeleteProfile":
 		e := onvif.NewEnvelope()
 		e.Appendf(`<trt:%sResponse />`, operation)

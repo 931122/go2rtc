@@ -1,0 +1,4 @@
+build_from:
+  amd64: ghcr.io/931122/go2rtc:master
+  aarch64: ghcr.io/931122/go2rtc:master
+  armv7: ghcr.io/931122/go2rtc:master

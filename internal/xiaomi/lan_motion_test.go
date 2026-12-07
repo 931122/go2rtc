@@ -71,4 +71,19 @@ func TestLANMotionDebounceAndAPI(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.True(t, dev.status().Motion)
 	require.Equal(t, "pet_appeared", dev.status().LastEvent)
+	require.False(t, dev.status().LanPoll)
+
+	// External motion auto-expires back to false even without LAN polling
+	dev.setExternalMotion(true, "someone_appeared", 60*time.Millisecond)
+	require.True(t, dev.status().Motion)
+	require.Eventually(t, func() bool {
+		return !dev.status().Motion
+	}, time.Second, 15*time.Millisecond)
+}
+
+func TestShouldPollLANMotion(t *testing.T) {
+	require.False(t, shouldPollLANMotion(nil))
+	require.False(t, shouldPollLANMotion(map[string][]string{"lan_motion": {"0"}}))
+	require.True(t, shouldPollLANMotion(map[string][]string{"lan_motion": {"1"}}))
+	require.True(t, shouldPollLANMotion(map[string][]string{"lan_motion": {"true"}}))
 }

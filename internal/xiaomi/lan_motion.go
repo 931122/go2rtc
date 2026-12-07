@@ -37,6 +37,7 @@ type lanMotionDevice struct {
 	streams []string
 
 	mu           sync.RWMutex
+	lanPoll      bool
 	tokenHex     string
 	peopleNumber int
 	motion       bool
@@ -44,6 +45,8 @@ type lanMotionDevice struct {
 	lastError    string
 	lastEvent    string
 	holdUntil    time.Time
+	holdTimer    *time.Timer
+	holdGen      uint64
 	lastHumanAt  time.Time
 	lastPoll     time.Time
 	lastChange   time.Time
@@ -55,6 +58,7 @@ type lanMotionStatus struct {
 	IP           string   `json:"ip"`
 	Model        string   `json:"model"`
 	Streams      []string `json:"streams"`
+	LanPoll      bool     `json:"lan_poll"`
 	PeopleNumber int      `json:"people_number"`
 	Motion       bool     `json:"motion"`
 	LanOK        bool     `json:"lan_ok"`
@@ -69,11 +73,9 @@ var (
 	lanMotionDevices = map[string]*lanMotionDevice{}
 )
 
-func supportsLANPeopleNumber(model string, q url.Values) bool {
-	if q.Get("lan_motion") == "1" {
-		return true
-	}
-	return model == "xiaomi.camera.pc02"
+func shouldPollLANMotion(q url.Values) bool {
+	v := strings.ToLower(strings.TrimSpace(q.Get("lan_motion")))
+	return v == "1" || v == "true"
 }
 
 func startLANMotionMonitors() {
@@ -88,7 +90,17 @@ func startLANMotionMonitors() {
 			continue
 		}
 		lanMotionDevices[did] = dev
-		go dev.run()
+		if dev.lanPoll {
+			go dev.run()
+		} else {
+			ionvif.PublishMotionEvent(dev.streams, false)
+			log.Info().
+				Str("did", dev.did).
+				Str("ip", dev.ip).
+				Str("model", dev.model).
+				Strs("streams", dev.streams).
+				Msg("[xiaomi] external motion receiver registered (LAN polling disabled; set lan_motion=1 to enable)")
+		}
 	}
 	lanMotionMu.Unlock()
 }
@@ -109,7 +121,7 @@ func discoverLANMotionDevices() map[string]*lanMotionDevice {
 		did := q.Get("did")
 		model := q.Get("model")
 		ip := u.Hostname()
-		if did == "" || ip == "" || !supportsLANPeopleNumber(model, q) {
+		if did == "" || ip == "" {
 			continue
 		}
 		region, _ := u.User.Password()
@@ -123,6 +135,9 @@ func discoverLANMotionDevices() map[string]*lanMotionDevice {
 				region: region,
 			}
 			res[did] = dev
+		}
+		if shouldPollLANMotion(q) {
+			dev.lanPoll = true
 		}
 		dev.streams = append(dev.streams, streamName)
 	}
@@ -283,6 +298,12 @@ func (d *lanMotionDevice) updatePeopleNumber(count int, now time.Time) {
 func (d *lanMotionDevice) setExternalMotion(active bool, eventName string, hold time.Duration) {
 	now := time.Now().UTC()
 	d.mu.Lock()
+	if d.holdTimer != nil {
+		d.holdTimer.Stop()
+		d.holdTimer = nil
+	}
+	d.holdGen++
+	gen := d.holdGen
 	d.motion = active
 	if active {
 		if hold <= 0 {
@@ -298,6 +319,9 @@ func (d *lanMotionDevice) setExternalMotion(active bool, eventName string, hold 
 		} else {
 			d.lastEvent = "external"
 		}
+		d.holdTimer = time.AfterFunc(hold, func() {
+			d.expireExternalMotion(gen)
+		})
 	} else {
 		d.holdUntil = time.Time{}
 	}
@@ -309,6 +333,28 @@ func (d *lanMotionDevice) setExternalMotion(active bool, eventName string, hold 
 	ionvif.PublishMotionEvent(streamsCopy, active)
 }
 
+func (d *lanMotionDevice) expireExternalMotion(gen uint64) {
+	now := time.Now().UTC()
+	d.mu.Lock()
+	if !d.motion || d.holdGen != gen {
+		d.mu.Unlock()
+		return
+	}
+	if d.lanPoll && d.peopleNumber > 0 {
+		d.mu.Unlock()
+		return
+	}
+	d.motion = false
+	d.holdTimer = nil
+	d.holdUntil = time.Time{}
+	d.lastChange = now
+	streamsCopy := append([]string(nil), d.streams...)
+	d.mu.Unlock()
+
+	log.Info().Str("did", d.did).Msg("[xiaomi] external motion event hold expired")
+	ionvif.PublishMotionEvent(streamsCopy, false)
+}
+
 func (d *lanMotionDevice) status() lanMotionStatus {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -317,6 +363,7 @@ func (d *lanMotionDevice) status() lanMotionStatus {
 		IP:           d.ip,
 		Model:        d.model,
 		Streams:      append([]string(nil), d.streams...),
+		LanPoll:      d.lanPoll,
 		PeopleNumber: d.peopleNumber,
 		Motion:       d.motion,
 		LanOK:        d.lanOK,

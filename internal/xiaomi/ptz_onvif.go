@@ -26,7 +26,7 @@ var (
 func defaultPTZOps(model string) [5]int {
 	switch model {
 	case "xiaomi.camera.pc02":
-		return [5]int{1, 3, 4, 4, -1001}
+		return [5]int{1, 2, 3, 4, -1001}
 	default:
 		return [5]int{1, 2, 3, 4, 5}
 	}

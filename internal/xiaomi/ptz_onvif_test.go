@@ -17,7 +17,7 @@ func TestParseXiaomiSourceAndOps(t *testing.T) {
 	tgt, ok = parseXiaomiSource("xiaomi://1000001:cn@192.0.2.20?did=200000002&model=xiaomi.camera.pc02&subtype=2")
 	require.True(t, ok)
 	require.Equal(t, "200000002", tgt.did)
-	require.Equal(t, -1001, tgt.ops[4])
+	require.Equal(t, [5]int{1, 2, 3, 4, -1001}, tgt.ops)
 
 	tgt, ok = parseXiaomiSource("xiaomi://1000001:cn@192.0.2.20?did=200000002&model=xiaomi.camera.pc02&ptz_ops=10,20,30,40,50")
 	require.True(t, ok)

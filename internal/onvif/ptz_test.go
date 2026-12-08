@@ -133,3 +133,97 @@ func TestExtractCodecResolution(t *testing.T) {
 	require.Equal(t, 640, w)
 	require.Equal(t, 360, h)
 }
+
+type mockPTZZoomHandler struct {
+	mockPTZHandler
+	zoomOps []string
+	zoomPos float64
+}
+
+func (m *mockPTZZoomHandler) SupportsZoom(streamName string) bool {
+	return streamName == "cam_zoom"
+}
+
+func (m *mockPTZZoomHandler) SupportsPTZ(streamName string) bool {
+	return streamName == "cam_zoom"
+}
+
+func (m *mockPTZZoomHandler) ContinuousZoom(streamName string, velocity float64) error {
+	m.mu.Lock()
+	if velocity > 0 {
+		m.zoomOps = append(m.zoomOps, "cont:+")
+	} else if velocity < 0 {
+		m.zoomOps = append(m.zoomOps, "cont:-")
+	} else {
+		m.zoomOps = append(m.zoomOps, "cont:0")
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockPTZZoomHandler) RelativeZoom(streamName string, delta float64) error {
+	m.mu.Lock()
+	m.zoomOps = append(m.zoomOps, "rel")
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockPTZZoomHandler) AbsoluteZoom(streamName string, position float64) error {
+	m.mu.Lock()
+	m.zoomPos = position
+	m.zoomOps = append(m.zoomOps, "abs")
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *mockPTZZoomHandler) ZoomPosition(streamName string) (float64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.zoomPos, true
+}
+
+func TestONVIFZoomDispatchAndSpaces(t *testing.T) {
+	mock := &mockPTZZoomHandler{zoomPos: 0.25}
+	ptzHandlersMu.Lock()
+	orig := ptzHandlers
+	ptzHandlers = []PTZHandler{mock}
+	ptzHandlersMu.Unlock()
+	t.Cleanup(func() {
+		ptzHandlersMu.Lock()
+		ptzHandlers = orig
+		ptzHandlersMu.Unlock()
+	})
+
+	cam := &virtualCamera{
+		Name:      "ZoomCam",
+		Port:      1985,
+		Streams:   []string{"cam_zoom"},
+		streamSet: map[string]bool{"cam_zoom": true},
+	}
+
+	call := func(path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		r.Host = "192.0.2.10:1985"
+		w := httptest.NewRecorder()
+		cam.httpHandler().ServeHTTP(w, r)
+		return w
+	}
+
+	w := call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetNodes/></s:Body></s:Envelope>`)
+	require.Contains(t, w.Body.String(), "ContinuousZoomVelocitySpace")
+
+	w = call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetConfigurations/></s:Body></s:Envelope>`)
+	require.Contains(t, w.Body.String(), "ZoomLimits")
+	require.Contains(t, w.Body.String(), "DefaultContinuousZoomVelocitySpace")
+
+	w = call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetStatus><tptz:ProfileToken>cam_zoom</tptz:ProfileToken></tptz:GetStatus></s:Body></s:Envelope>`)
+	require.Contains(t, w.Body.String(), `<tt:Zoom x="0.2500"`)
+
+	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:ContinuousMove><tptz:ProfileToken>cam_zoom</tptz:ProfileToken><tptz:Velocity><tt:Zoom x="0.5"/></tptz:Velocity></tptz:ContinuousMove></s:Body></s:Envelope>`)
+	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:Stop><tptz:ProfileToken>cam_zoom</tptz:ProfileToken><tptz:PanTilt>false</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop></s:Body></s:Envelope>`)
+	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:RelativeMove><tptz:ProfileToken>cam_zoom</tptz:ProfileToken><tptz:Translation><tt:Zoom x="-0.2"/></tptz:Translation></tptz:RelativeMove></s:Body></s:Envelope>`)
+	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:AbsoluteMove><tptz:ProfileToken>cam_zoom</tptz:ProfileToken><tptz:Position><tt:Zoom x="0.8"/></tptz:Position></tptz:AbsoluteMove></s:Body></s:Envelope>`)
+
+	require.Equal(t, []string{"cont:+", "cont:0", "rel", "abs"}, mock.zoomOps)
+	require.InDelta(t, 0.8, mock.zoomPos, 1e-6)
+}

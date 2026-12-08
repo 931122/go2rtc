@@ -35,6 +35,15 @@ type PTZHandler interface {
 	PTZPosition(streamName string) (x, y float64, ok bool)
 }
 
+// ZoomHandler is an optional interface that a PTZHandler may implement to expose ONVIF Zoom.
+type ZoomHandler interface {
+	SupportsZoom(streamName string) bool
+	ContinuousZoom(streamName string, velocity float64) error
+	RelativeZoom(streamName string, delta float64) error
+	AbsoluteZoom(streamName string, position float64) error
+	ZoomPosition(streamName string) (z float64, ok bool)
+}
+
 type cachedResolution struct {
 	width   int
 	height  int
@@ -192,11 +201,12 @@ func doProbeStreamResolution(name string) (int, int) {
 func streamConfigFor(name string) onvif.StreamConfig {
 	w, h := probeStreamResolution(name)
 	return onvif.StreamConfig{
-		Name:   name,
-		Width:  w,
-		Height: h,
-		FPS:    20,
-		HasPTZ: hasPTZ(name),
+		Name:    name,
+		Width:   w,
+		Height:  h,
+		FPS:     20,
+		HasPTZ:  hasPTZ(name),
+		HasZoom: hasZoom(name),
 	}
 }
 
@@ -240,6 +250,36 @@ func findPTZHandler(streamName string) PTZHandler {
 
 func hasPTZ(streamName string) bool {
 	return findPTZHandler(streamName) != nil
+}
+
+func findZoomHandler(streamName string) ZoomHandler {
+	ptzHandlersMu.RLock()
+	defer ptzHandlersMu.RUnlock()
+	for _, h := range ptzHandlers {
+		if zh, ok := h.(ZoomHandler); ok && zh.SupportsZoom(streamName) {
+			return zh
+		}
+	}
+	return nil
+}
+
+func hasZoom(streamName string) bool {
+	return findZoomHandler(streamName) != nil
+}
+
+func zoomTokensFor(names []string) (map[string]bool, bool) {
+	var m map[string]bool
+	anyZoom := false
+	for _, name := range names {
+		if hasZoom(name) {
+			if m == nil {
+				m = make(map[string]bool)
+			}
+			m[name] = true
+			anyZoom = true
+		}
+	}
+	return m, anyZoom
 }
 
 func ptzStreamNames() []string {
@@ -348,33 +388,50 @@ func isPTZCapabilitiesRequest(r *http.Request, body []byte) bool {
 func handlePTZ(operation string, body []byte, cam *virtualCamera) ([]byte, bool) {
 	switch operation {
 	case onvif.PTZGetNodes:
-		return onvif.GetPTZNodesResponse(), true
+		_, anyZoom := zoomTokensFor(cam.ptzStreamNames())
+		return onvif.GetPTZNodesResponseWithZoom(anyZoom), true
 	case onvif.PTZGetNode:
-		return onvif.GetPTZNodeResponse(), true
+		_, anyZoom := zoomTokensFor(cam.ptzStreamNames())
+		return onvif.GetPTZNodeResponseWithZoom(anyZoom), true
 	case onvif.PTZGetConfigurations:
-		return onvif.GetPTZConfigurationsResponse(cam.ptzStreamNames()), true
+		names := cam.ptzStreamNames()
+		zm, _ := zoomTokensFor(names)
+		return onvif.GetPTZConfigurationsResponseWithZoom(names, zm), true
 	case onvif.PTZGetConfiguration:
 		token := onvif.FindTagValue(body, "PTZConfigurationToken")
-		return onvif.GetPTZConfigurationResponse(token), true
+		streamName := strings.TrimPrefix(token, "ptz_")
+		return onvif.GetPTZConfigurationResponseWithZoom(token, hasZoom(streamName)), true
 	case onvif.PTZGetConfigurationOptions:
-		return onvif.GetPTZConfigurationOptionsResponse(), true
+		token := onvif.FindTagValue(body, "ConfigurationToken")
+		var z bool
+		if token != "" {
+			z = hasZoom(strings.TrimPrefix(token, "ptz_"))
+		} else {
+			_, z = zoomTokensFor(cam.ptzStreamNames())
+		}
+		return onvif.GetPTZConfigurationOptionsResponseWithZoom(z), true
 	case onvif.PTZGetPresets:
 		return onvif.GetPTZPresetsResponse(), true
 	case onvif.PTZGetStatus:
 		token := onvif.FindTagValue(body, "ProfileToken")
-		var x, y float64
+		var x, y, z float64
 		if h := findPTZHandler(token); h != nil {
 			if px, py, ok := h.PTZPosition(token); ok {
 				x, y = px, py
 			}
 		}
-		return onvif.GetPTZStatusResponse(x, y), true
+		zh := findZoomHandler(token)
+		if zh != nil {
+			if pz, ok := zh.ZoomPosition(token); ok {
+				z = pz
+			}
+		}
+		return onvif.GetPTZStatusResponseWithZoom(x, y, z, zh != nil), true
 	case onvif.PTZContinuousMove:
 		token := onvif.FindTagValue(body, "ProfileToken")
 		if h := findPTZHandler(token); h != nil {
-			cancelPTZStopTimer(token)
-			x, y, ok := onvif.FindPanTilt(body)
-			if ok {
+			if x, y, ok := onvif.FindPanTilt(body); ok {
+				cancelPTZStopTimer(token)
 				dir := panTiltToDirection(x, y)
 				if err := h.MovePTZ(token, dir); err != nil {
 					log.Warn().Err(err).Str("stream", token).Str("dir", string(dir)).Msg("[onvif] PTZ ContinuousMove failed")
@@ -390,13 +447,19 @@ func handlePTZ(operation string, body []byte, cam *virtualCamera) ([]byte, bool)
 				}
 			}
 		}
+		if zh := findZoomHandler(token); zh != nil {
+			if zv, ok := onvif.FindZoom(body); ok {
+				if err := zh.ContinuousZoom(token, zv); err != nil {
+					log.Warn().Err(err).Str("stream", token).Float64("zoom", zv).Msg("[onvif] PTZ ContinuousZoom failed")
+				}
+			}
+		}
 		return onvif.PTZEmptyResponse(operation), true
 	case onvif.PTZRelativeMove:
 		token := onvif.FindTagValue(body, "ProfileToken")
 		if h := findPTZHandler(token); h != nil {
-			cancelPTZStopTimer(token)
-			x, y, ok := onvif.FindPanTilt(body)
-			if ok {
+			if x, y, ok := onvif.FindPanTilt(body); ok {
+				cancelPTZStopTimer(token)
 				dir := panTiltToDirection(x, y)
 				if err := h.MovePTZ(token, dir); err != nil {
 					log.Warn().Err(err).Str("stream", token).Str("dir", string(dir)).Msg("[onvif] PTZ RelativeMove failed")
@@ -410,20 +473,50 @@ func handlePTZ(operation string, body []byte, cam *virtualCamera) ([]byte, bool)
 				}
 			}
 		}
-		return onvif.PTZEmptyResponse(operation), true
-	case onvif.PTZStop:
-		token := onvif.FindTagValue(body, "ProfileToken")
-		if h := findPTZHandler(token); h != nil {
-			cancelPTZStopTimer(token)
-			if err := h.MovePTZ(token, PTZStop); err != nil {
-				log.Warn().Err(err).Str("stream", token).Msg("[onvif] PTZ Stop failed")
+		if zh := findZoomHandler(token); zh != nil {
+			if dz, ok := onvif.FindZoom(body); ok {
+				if err := zh.RelativeZoom(token, dz); err != nil {
+					log.Warn().Err(err).Str("stream", token).Float64("delta", dz).Msg("[onvif] PTZ RelativeZoom failed")
+				}
 			}
 		}
 		return onvif.PTZEmptyResponse(operation), true
-	case onvif.PTZAbsoluteMove, onvif.PTZGotoHomePosition:
+	case onvif.PTZStop:
+		token := onvif.FindTagValue(body, "ProfileToken")
+		stopPT := strings.ToLower(strings.TrimSpace(onvif.FindTagValue(body, "PanTilt"))) != "false"
+		stopZoom := strings.ToLower(strings.TrimSpace(onvif.FindTagValue(body, "Zoom"))) != "false"
+		if stopPT {
+			if h := findPTZHandler(token); h != nil {
+				cancelPTZStopTimer(token)
+				if err := h.MovePTZ(token, PTZStop); err != nil {
+					log.Warn().Err(err).Str("stream", token).Msg("[onvif] PTZ Stop failed")
+				}
+			}
+		}
+		if stopZoom {
+			if zh := findZoomHandler(token); zh != nil {
+				if err := zh.ContinuousZoom(token, 0); err != nil {
+					log.Warn().Err(err).Str("stream", token).Msg("[onvif] PTZ Zoom Stop failed")
+				}
+			}
+		}
+		return onvif.PTZEmptyResponse(operation), true
+	case onvif.PTZAbsoluteMove:
+		token := onvif.FindTagValue(body, "ProfileToken")
+		if zh := findZoomHandler(token); zh != nil {
+			if zp, ok := onvif.FindZoom(body); ok {
+				if err := zh.AbsoluteZoom(token, zp); err != nil {
+					log.Warn().Err(err).Str("stream", token).Float64("pos", zp).Msg("[onvif] PTZ AbsoluteZoom failed")
+				}
+			}
+		}
+		return onvif.PTZEmptyResponse(operation), true
+	case onvif.PTZGotoHomePosition:
 		return onvif.PTZEmptyResponse(operation), true
 	case "GetCompatibleConfigurations":
-		return onvif.GetPTZConfigurationsResponse(cam.ptzStreamNames()), true
+		names := cam.ptzStreamNames()
+		zm, _ := zoomTokensFor(names)
+		return onvif.GetPTZConfigurationsResponseWithZoom(names, zm), true
 	case "GetUsers", "GetZeroConfiguration", "GetRelayOutputs":
 		e := onvif.NewEnvelope()
 		e.Appendf(`<tds:%sResponse />`, operation)

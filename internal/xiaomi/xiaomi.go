@@ -84,6 +84,7 @@ func Init() {
 
 	api.HandleFunc("api/xiaomi", apiXiaomi)
 	api.HandleFunc("api/xiaomi/ptz", apiXiaomiPTZ)
+	api.HandleFunc("api/xiaomi/zoom", apiXiaomiZoom)
 	api.HandleFunc("api/xiaomi/events", apiXiaomiEvents)
 	ionvif.RegisterPTZHandler(onvifPTZBridge{})
 

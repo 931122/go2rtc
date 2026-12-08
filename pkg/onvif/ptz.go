@@ -8,10 +8,25 @@ import (
 
 var (
 	rePanTiltTag = regexp.MustCompile(`(?s)<(?:\w+:)?PanTilt\b([^>]+)/?>`)
+	reZoomTag    = regexp.MustCompile(`(?s)<(?:\w+:)?Zoom\b([^>]+)/?>`)
 	reAttrX      = regexp.MustCompile(`\bx\s*=\s*["']([^"']+)["']`)
 	reAttrY      = regexp.MustCompile(`\by\s*=\s*["']([^"']+)["']`)
 	reISODur     = regexp.MustCompile(`^PT(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?$`)
 )
+
+// FindZoom extracts the x attribute from a <Zoom x="..."/> element.
+func FindZoom(b []byte) (x float64, ok bool) {
+	m := reZoomTag.FindSubmatch(b)
+	if len(m) != 2 {
+		return 0, false
+	}
+	if mx := reAttrX.FindSubmatch(m[1]); len(mx) == 2 {
+		if v, err := strconv.ParseFloat(string(mx[1]), 64); err == nil {
+			return v, true
+		}
+	}
+	return 0, false
+}
 
 // FindPanTilt extracts x and y attributes from a <PanTilt x="..." y="..."/> element.
 func FindPanTilt(b []byte) (x, y float64, ok bool) {
@@ -72,22 +87,50 @@ func GetPTZServiceCapabilitiesResponse() []byte {
 }
 
 func GetPTZNodesResponse() []byte {
+	return GetPTZNodesResponseWithZoom(false)
+}
+
+func GetPTZNodesResponseWithZoom(hasZoom bool) []byte {
 	e := NewEnvelope()
 	e.Append(`<tptz:GetNodesResponse>`)
-	appendPTZNode(e, "PTZNode")
+	appendPTZNode(e, "PTZNode", hasZoom)
 	e.Append(`</tptz:GetNodesResponse>`)
 	return e.Bytes()
 }
 
 func GetPTZNodeResponse() []byte {
+	return GetPTZNodeResponseWithZoom(false)
+}
+
+func GetPTZNodeResponseWithZoom(hasZoom bool) []byte {
 	e := NewEnvelope()
 	e.Append(`<tptz:GetNodeResponse>`)
-	appendPTZNode(e, "PTZNode")
+	appendPTZNode(e, "PTZNode", hasZoom)
 	e.Append(`</tptz:GetNodeResponse>`)
 	return e.Bytes()
 }
 
-func appendPTZNode(e *Envelope, tag string) {
+func appendPTZNode(e *Envelope, tag string, hasZoom bool) {
+	zoomSpaces := ""
+	if hasZoom {
+		zoomSpaces = `
+		<tt:AbsoluteZoomPositionSpace>
+			<tt:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace</tt:URI>
+			<tt:XRange><tt:Min>0.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
+		</tt:AbsoluteZoomPositionSpace>
+		<tt:RelativeZoomTranslationSpace>
+			<tt:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/TranslationGenericSpace</tt:URI>
+			<tt:XRange><tt:Min>-1.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
+		</tt:RelativeZoomTranslationSpace>
+		<tt:ContinuousZoomVelocitySpace>
+			<tt:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/VelocityGenericSpace</tt:URI>
+			<tt:XRange><tt:Min>-1.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
+		</tt:ContinuousZoomVelocitySpace>
+		<tt:ZoomSpeedSpace>
+			<tt:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/ZoomGenericSpeedSpace</tt:URI>
+			<tt:XRange><tt:Min>0.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
+		</tt:ZoomSpeedSpace>`
+	}
 	e.Appendf(`<tptz:%s token="ptz_node" FixedHomePosition="false">
 	<tt:Name>PTZNode</tt:Name>
 	<tt:SupportedPTZSpaces>
@@ -109,21 +152,25 @@ func appendPTZNode(e *Envelope, tag string) {
 		<tt:PanTiltSpeedSpace>
 			<tt:URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/GenericSpeedSpace</tt:URI>
 			<tt:XRange><tt:Min>0.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
-		</tt:PanTiltSpeedSpace>
+		</tt:PanTiltSpeedSpace>%s
 	</tt:SupportedPTZSpaces>
 	<tt:MaximumNumberOfPresets>0</tt:MaximumNumberOfPresets>
 	<tt:HomeSupported>false</tt:HomeSupported>
-</tptz:%s>`, tag, tag)
+</tptz:%s>`, tag, zoomSpaces, tag)
 }
 
 func GetPTZConfigurationsResponse(tokens []string) []byte {
+	return GetPTZConfigurationsResponseWithZoom(tokens, nil)
+}
+
+func GetPTZConfigurationsResponseWithZoom(tokens []string, zoomTokens map[string]bool) []byte {
 	e := NewEnvelope()
 	e.Append(`<tptz:GetConfigurationsResponse>`)
 	if len(tokens) == 0 {
-		appendPTZConfiguration(e, "tptz:PTZConfiguration", "ptz_cfg")
+		appendPTZConfiguration(e, "tptz:PTZConfiguration", "ptz_cfg", false)
 	} else {
 		for _, tok := range tokens {
-			appendPTZConfiguration(e, "tptz:PTZConfiguration", "ptz_"+tok)
+			appendPTZConfiguration(e, "tptz:PTZConfiguration", "ptz_"+tok, zoomTokens[tok])
 		}
 	}
 	e.Append(`</tptz:GetConfigurationsResponse>`)
@@ -131,16 +178,44 @@ func GetPTZConfigurationsResponse(tokens []string) []byte {
 }
 
 func GetPTZConfigurationResponse(token string) []byte {
+	return GetPTZConfigurationResponseWithZoom(token, false)
+}
+
+func GetPTZConfigurationResponseWithZoom(token string, hasZoom bool) []byte {
 	e := NewEnvelope()
 	e.Append(`<tptz:GetConfigurationResponse>`)
-	appendPTZConfiguration(e, "tptz:PTZConfiguration", token)
+	appendPTZConfiguration(e, "tptz:PTZConfiguration", token, hasZoom)
 	e.Append(`</tptz:GetConfigurationResponse>`)
 	return e.Bytes()
 }
 
 func GetPTZConfigurationOptionsResponse() []byte {
+	return GetPTZConfigurationOptionsResponseWithZoom(false)
+}
+
+func GetPTZConfigurationOptionsResponseWithZoom(hasZoom bool) []byte {
+	zoomSpaces := ""
+	if hasZoom {
+		zoomSpaces = `
+			<tt:AbsoluteZoomPositionSpace>
+				<tt:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace</tt:URI>
+				<tt:XRange><tt:Min>0.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
+			</tt:AbsoluteZoomPositionSpace>
+			<tt:RelativeZoomTranslationSpace>
+				<tt:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/TranslationGenericSpace</tt:URI>
+				<tt:XRange><tt:Min>-1.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
+			</tt:RelativeZoomTranslationSpace>
+			<tt:ContinuousZoomVelocitySpace>
+				<tt:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/VelocityGenericSpace</tt:URI>
+				<tt:XRange><tt:Min>-1.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
+			</tt:ContinuousZoomVelocitySpace>
+			<tt:ZoomSpeedSpace>
+				<tt:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/ZoomGenericSpeedSpace</tt:URI>
+				<tt:XRange><tt:Min>0.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
+			</tt:ZoomSpeedSpace>`
+	}
 	e := NewEnvelope()
-	e.Append(`<tptz:GetConfigurationOptionsResponse>
+	e.Appendf(`<tptz:GetConfigurationOptionsResponse>
 	<tptz:PTZConfigurationOptions>
 		<tt:Spaces>
 			<tt:AbsolutePanTiltPositionSpace>
@@ -161,30 +236,40 @@ func GetPTZConfigurationOptionsResponse() []byte {
 			<tt:PanTiltSpeedSpace>
 				<tt:URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/GenericSpeedSpace</tt:URI>
 				<tt:XRange><tt:Min>0.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
-			</tt:PanTiltSpeedSpace>
+			</tt:PanTiltSpeedSpace>%s
 		</tt:Spaces>
 		<tt:PTZTimeout>
 			<tt:Min>PT1S</tt:Min>
 			<tt:Max>PT10S</tt:Max>
 		</tt:PTZTimeout>
 	</tptz:PTZConfigurationOptions>
-</tptz:GetConfigurationOptionsResponse>`)
+</tptz:GetConfigurationOptionsResponse>`, zoomSpaces)
 	return e.Bytes()
 }
 
 func GetPTZStatusResponse(x, y float64) []byte {
+	return GetPTZStatusResponseWithZoom(x, y, 0, false)
+}
+
+func GetPTZStatusResponseWithZoom(x, y, zoom float64, hasZoom bool) []byte {
+	zoomPos := ""
+	zoomStatus := ""
+	if hasZoom {
+		zoomPos = "\n\t\t\t" + `<tt:Zoom x="` + strconv.FormatFloat(zoom, 'f', 4, 64) + `" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace"/>`
+		zoomStatus = "\n\t\t\t<tt:Zoom>IDLE</tt:Zoom>"
+	}
 	e := NewEnvelope()
 	e.Appendf(`<tptz:GetStatusResponse>
 	<tptz:PTZStatus>
 		<tt:Position>
-			<tt:PanTilt x="%.4f" y="%.4f" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"/>
+			<tt:PanTilt x="%.4f" y="%.4f" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"/>%s
 		</tt:Position>
 		<tt:MoveStatus>
-			<tt:PanTilt>IDLE</tt:PanTilt>
+			<tt:PanTilt>IDLE</tt:PanTilt>%s
 		</tt:MoveStatus>
 		<tt:UtcTime>%s</tt:UtcTime>
 	</tptz:PTZStatus>
-</tptz:GetStatusResponse>`, x, y, time.Now().UTC().Format(time.RFC3339))
+</tptz:GetStatusResponse>`, x, y, zoomPos, zoomStatus, time.Now().UTC().Format(time.RFC3339))
 	return e.Bytes()
 }
 

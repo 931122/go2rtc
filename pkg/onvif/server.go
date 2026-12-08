@@ -321,6 +321,7 @@ type StreamConfig struct {
 	FPS     int
 	Bitrate int
 	HasPTZ  bool
+	HasZoom bool
 }
 
 func (c StreamConfig) normalized() StreamConfig {
@@ -389,7 +390,7 @@ func appendProfile(e *Envelope, tag string, cfg StreamConfig) {
 	appendVideoEncoderConfiguration(e, "tt:VideoEncoderConfiguration", cfg)
 	appendAudioEncoderConfiguration(e, "AudioEncoderConfiguration")
 	if cfg.HasPTZ {
-		appendPTZConfiguration(e, "tt:PTZConfiguration", "ptz_"+cfg.Name)
+		appendPTZConfiguration(e, "tt:PTZConfiguration", "ptz_"+cfg.Name, cfg.HasZoom)
 	}
 	e.Appendf(`</trt:%s>`, tag)
 }
@@ -419,9 +420,27 @@ func appendAudioEncoderConfiguration(e *Envelope, tag string) {
 </tt:%s>`, tag, tag)
 }
 
-func appendPTZConfiguration(e *Envelope, tag, token string) {
+func appendPTZConfiguration(e *Envelope, tag, token string, hasZoom bool) {
 	if token == "" {
 		token = "ptz_cfg"
+	}
+	zoomDefaults := ""
+	zoomSpeed := ""
+	zoomLimits := ""
+	if hasZoom {
+		zoomDefaults = `
+	<tt:DefaultAbsoluteZoomPositionSpace>http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace</tt:DefaultAbsoluteZoomPositionSpace>
+	<tt:DefaultRelativeZoomTranslationSpace>http://www.onvif.org/ver10/tptz/ZoomSpaces/TranslationGenericSpace</tt:DefaultRelativeZoomTranslationSpace>
+	<tt:DefaultContinuousZoomVelocitySpace>http://www.onvif.org/ver10/tptz/ZoomSpaces/VelocityGenericSpace</tt:DefaultContinuousZoomVelocitySpace>`
+		zoomSpeed = `
+		<tt:Zoom x="0.5" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/ZoomGenericSpeedSpace"/>`
+		zoomLimits = `
+	<tt:ZoomLimits>
+		<tt:Range>
+			<tt:URI>http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace</tt:URI>
+			<tt:XRange><tt:Min>0.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
+		</tt:Range>
+	</tt:ZoomLimits>`
 	}
 	e.Appendf(`<%s token="%s">
 	<tt:Name>PTZConfig</tt:Name>
@@ -429,9 +448,9 @@ func appendPTZConfiguration(e *Envelope, tag, token string) {
 	<tt:NodeToken>ptz_node</tt:NodeToken>
 	<tt:DefaultAbsolutePantTiltPositionSpace>http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace</tt:DefaultAbsolutePantTiltPositionSpace>
 	<tt:DefaultRelativePanTiltTranslationSpace>http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace</tt:DefaultRelativePanTiltTranslationSpace>
-	<tt:DefaultContinuousPanTiltVelocitySpace>http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace</tt:DefaultContinuousPanTiltVelocitySpace>
+	<tt:DefaultContinuousPanTiltVelocitySpace>http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace</tt:DefaultContinuousPanTiltVelocitySpace>%s
 	<tt:DefaultPTZSpeed>
-		<tt:PanTilt x="0.5" y="0.5" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/GenericSpeedSpace"/>
+		<tt:PanTilt x="0.5" y="0.5" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/GenericSpeedSpace"/>%s
 	</tt:DefaultPTZSpeed>
 	<tt:DefaultPTZTimeout>PT5S</tt:DefaultPTZTimeout>
 	<tt:PanTiltLimits>
@@ -440,8 +459,8 @@ func appendPTZConfiguration(e *Envelope, tag, token string) {
 			<tt:XRange><tt:Min>-1.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
 			<tt:YRange><tt:Min>-1.0</tt:Min><tt:Max>1.0</tt:Max></tt:YRange>
 		</tt:Range>
-	</tt:PanTiltLimits>
-</%s>`, tag, token, tag)
+	</tt:PanTiltLimits>%s
+</%s>`, tag, token, zoomDefaults, zoomSpeed, zoomLimits, tag)
 }
 
 func GetVideoSourcesResponse(names []string) []byte {

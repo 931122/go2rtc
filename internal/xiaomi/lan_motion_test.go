@@ -6,20 +6,19 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/stretchr/testify/require"
 )
 
 func TestParsePeopleNumberResp(t *testing.T) {
 	n, err := parsePeopleNumberResp([]byte(`{"id":1,"result":[{"did":"200000002","siid":8,"piid":14,"value":2,"code":0}]}`))
-	require.NoError(t, err)
-	require.Equal(t, 2, n)
-
-	_, err = parsePeopleNumberResp([]byte(`{"id":1,"result":[{"did":"200000002","siid":8,"piid":14,"code":-4004}]}`))
-	require.Error(t, err)
-
-	_, err = parsePeopleNumberResp([]byte(`{"id":1,"result":[]}`))
-	require.Error(t, err)
+	if err != nil || n != 2 {
+		t.Fatalf("got n=%d err=%v, want 2 nil", n, err)
+	}
+	if _, err = parsePeopleNumberResp([]byte(`{"id":1,"result":[{"did":"200000002","siid":8,"piid":14,"code":-4004}]}`)); err == nil {
+		t.Fatal("expected error for code -4004")
+	}
+	if _, err = parsePeopleNumberResp([]byte(`{"id":1,"result":[]}`)); err == nil {
+		t.Fatal("expected error for empty result")
+	}
 }
 
 func TestLANMotionDebounceAndAPI(t *testing.T) {
@@ -33,22 +32,25 @@ func TestLANMotionDebounceAndAPI(t *testing.T) {
 
 	t0 := time.Now().UTC()
 	dev.updatePeopleNumber(0, t0)
-	require.False(t, dev.status().Motion)
+	if dev.status().Motion {
+		t.Fatal("expected Motion=false")
+	}
 
-	// Human appears -> immediate true
 	dev.updatePeopleNumber(1, t0.Add(time.Second))
-	require.True(t, dev.status().Motion)
-	require.Equal(t, 1, dev.status().PeopleNumber)
+	if st := dev.status(); !st.Motion || st.PeopleNumber != 1 {
+		t.Fatalf("unexpected status after human appeared: %+v", st)
+	}
 
-	// Human disappears for 2s -> still held true (debounce)
 	dev.updatePeopleNumber(0, t0.Add(3*time.Second))
-	require.True(t, dev.status().Motion)
+	if !dev.status().Motion {
+		t.Fatal("expected Motion=true during debounce window")
+	}
 
-	// Still 0 after hold window -> transitions back to false
 	dev.updatePeopleNumber(0, t0.Add(8*time.Second))
-	require.False(t, dev.status().Motion)
+	if dev.status().Motion {
+		t.Fatal("expected Motion=false after hold window")
+	}
 
-	// API must never leak tokenHex
 	lanMotionMu.Lock()
 	lanMotionDevices[dev.did] = dev
 	lanMotionMu.Unlock()
@@ -61,29 +63,36 @@ func TestLANMotionDebounceAndAPI(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/api/xiaomi/events?did=200000002", nil)
 	w := httptest.NewRecorder()
 	apiXiaomiEvents(w, r)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.False(t, strings.Contains(w.Body.String(), "0123456789abcdef"))
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "0123456789abcdef") {
+		t.Fatalf("unexpected GET /api/xiaomi/events: code=%d body=%s", w.Code, w.Body.String())
+	}
 
-	// Manual trigger POST with event name & hold
 	r = httptest.NewRequest(http.MethodPost, "/api/xiaomi/events?did=200000002&motion=true&event=pet_appeared&hold=15", nil)
 	w = httptest.NewRecorder()
 	apiXiaomiEvents(w, r)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.True(t, dev.status().Motion)
-	require.Equal(t, "pet_appeared", dev.status().LastEvent)
-	require.False(t, dev.status().LanPoll)
+	if st := dev.status(); w.Code != http.StatusOK || !st.Motion || st.LastEvent != "pet_appeared" || st.LanPoll {
+		t.Fatalf("unexpected POST status: code=%d st=%+v", w.Code, st)
+	}
 
-	// External motion auto-expires back to false even without LAN polling
 	dev.setExternalMotion(true, "someone_appeared", 60*time.Millisecond)
-	require.True(t, dev.status().Motion)
-	require.Eventually(t, func() bool {
-		return !dev.status().Motion
-	}, time.Second, 15*time.Millisecond)
+	if !dev.status().Motion {
+		t.Fatal("expected Motion=true immediately after setExternalMotion")
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if !dev.status().Motion {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("expected external motion to auto-expire back to false")
 }
 
 func TestShouldPollLANMotion(t *testing.T) {
-	require.False(t, shouldPollLANMotion(nil))
-	require.False(t, shouldPollLANMotion(map[string][]string{"lan_motion": {"0"}}))
-	require.True(t, shouldPollLANMotion(map[string][]string{"lan_motion": {"1"}}))
-	require.True(t, shouldPollLANMotion(map[string][]string{"lan_motion": {"true"}}))
+	if shouldPollLANMotion(nil) || shouldPollLANMotion(map[string][]string{"lan_motion": {"0"}}) {
+		t.Fatal("expected false by default")
+	}
+	if !shouldPollLANMotion(map[string][]string{"lan_motion": {"1"}}) || !shouldPollLANMotion(map[string][]string{"lan_motion": {"true"}}) {
+		t.Fatal("expected true for lan_motion=1/true")
+	}
 }

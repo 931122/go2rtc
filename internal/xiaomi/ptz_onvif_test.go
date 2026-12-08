@@ -5,23 +5,23 @@ import (
 
 	"github.com/AlexxIT/go2rtc/internal/streams"
 	"github.com/AlexxIT/go2rtc/pkg/core"
-	"github.com/stretchr/testify/require"
 )
 
 func TestParseXiaomiSourceAndOps(t *testing.T) {
 	tgt, ok := parseXiaomiSource("xiaomi://1000001:cn@192.0.2.10?did=100000001&model=chuangmi.camera.021a04&subtype=2")
-	require.True(t, ok)
-	require.Equal(t, "100000001", tgt.did)
-	require.Equal(t, [5]int{1, 2, 3, 4, 5}, tgt.ops)
+	if !ok || tgt.did != "100000001" || tgt.ops != [5]int{1, 2, 3, 4, 5} {
+		t.Fatalf("unexpected target: %+v ok=%v", tgt, ok)
+	}
 
 	tgt, ok = parseXiaomiSource("xiaomi://1000001:cn@192.0.2.20?did=200000002&model=xiaomi.camera.pc02&subtype=2")
-	require.True(t, ok)
-	require.Equal(t, "200000002", tgt.did)
-	require.Equal(t, [5]int{1, 2, 3, 4, -1001}, tgt.ops)
+	if !ok || tgt.did != "200000002" || tgt.ops != [5]int{1, 2, 3, 4, -1001} {
+		t.Fatalf("unexpected PC02 target: %+v ok=%v", tgt, ok)
+	}
 
 	tgt, ok = parseXiaomiSource("xiaomi://1000001:cn@192.0.2.20?did=200000002&model=xiaomi.camera.pc02&ptz_ops=10,20,30,40,50")
-	require.True(t, ok)
-	require.Equal(t, [5]int{10, 20, 30, 40, 50}, tgt.ops)
+	if !ok || tgt.ops != [5]int{10, 20, 30, 40, 50} {
+		t.Fatalf("unexpected override ops: %+v ok=%v", tgt, ok)
+	}
 }
 
 func TestResolveXiaomiPTZTargetFollowsLoopback(t *testing.T) {
@@ -30,31 +30,29 @@ func TestResolveXiaomiPTZTargetFollowsLoopback(t *testing.T) {
 	streams.HandleFunc("rtsp", noop)
 	streams.HandleFunc("ffmpeg", noop)
 
-	_, err := streams.New("test_raw", "xiaomi://1000001:cn@192.0.2.10?did=100000001&model=chuangmi.camera.021a04&subtype=2")
-	require.NoError(t, err)
-	_, err = streams.New("test_hd", "rtsp://127.0.0.1:8554/test_raw")
-	require.NoError(t, err)
-	_, err = streams.New("test_ff", "ffmpeg:test_raw#video=h264")
-	require.NoError(t, err)
-	_, err = streams.New("test_plain", "rtsp://192.0.2.10:554/main")
-	require.NoError(t, err)
+	for name, src := range map[string]string{
+		"test_raw":   "xiaomi://1000001:cn@192.0.2.10?did=100000001&model=chuangmi.camera.021a04&subtype=2",
+		"test_hd":    "rtsp://127.0.0.1:8554/test_raw",
+		"test_ff":    "ffmpeg:test_raw#video=h264",
+		"test_plain": "rtsp://192.0.2.10:554/main",
+	} {
+		if _, err := streams.New(name, src); err != nil {
+			t.Fatalf("streams.New(%s): %v", name, err)
+		}
+	}
 
-	tgt, ok := resolveXiaomiPTZTarget("test_raw")
-	require.True(t, ok)
-	require.Equal(t, "100000001", tgt.did)
-
-	tgt, ok = resolveXiaomiPTZTarget("test_hd")
-	require.True(t, ok)
-	require.Equal(t, "100000001", tgt.did)
-
-	tgt, ok = resolveXiaomiPTZTarget("test_ff")
-	require.True(t, ok)
-	require.Equal(t, "100000001", tgt.did)
-
-	_, ok = resolveXiaomiPTZTarget("test_plain")
-	require.False(t, ok)
+	for _, name := range []string{"test_raw", "test_hd", "test_ff"} {
+		tgt, ok := resolveXiaomiPTZTarget(name)
+		if !ok || tgt.did != "100000001" {
+			t.Fatalf("resolveXiaomiPTZTarget(%s) = %+v ok=%v", name, tgt, ok)
+		}
+	}
+	if _, ok := resolveXiaomiPTZTarget("test_plain"); ok {
+		t.Fatal("expected test_plain not to resolve xiaomi PTZ target")
+	}
 
 	m := reLocalRTSPRef.FindStringSubmatch("exec:ffmpeg -i rtsp://127.0.0.1:8554/test_raw?video=h265 -f rtsp {output}")
-	require.Len(t, m, 2)
-	require.Equal(t, "test_raw", m[1])
+	if len(m) != 2 || m[1] != "test_raw" {
+		t.Fatalf("unexpected reLocalRTSPRef match: %v", m)
+	}
 }

@@ -3,19 +3,18 @@ name: Build and Push
 on:
   push:
     branches:
-      - 'master'
+      - master
     tags:
       - 'v*'
-    paths-ignore:
-      - 'ha-addon/**'
-      - 'repository.yaml'
-  workflow_call:
-    inputs:
-      ref:
-        description: 'Git ref or SHA to build'
-        required: false
-        type: string
-        default: ''
+    paths:
+      - '.github/workflows/build.yml'
+      - 'docker/**'
+      - 'internal/**'
+      - 'pkg/**'
+      - 'www/**'
+      - '*go*'
+      - 'Makefile'
+      - '!**/*.md'
   workflow_dispatch:
 
 permissions:
@@ -32,11 +31,11 @@ jobs:
   build-binaries:
     name: Build binaries
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -147,12 +146,12 @@ jobs:
       packages: write
 
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -243,7 +242,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Login to GitHub Container Registry
-        if: github.event_name == 'push' || github.event_name == 'workflow_call'
+        if: github.event_name == 'push'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -258,7 +257,7 @@ jobs:
           platforms: ${{ matrix.platforms }}
           build-args: GO_VERSION=${{ env.GO_VERSION }}
           pull: true
-          push: ${{ github.event_name == 'push' || github.event_name == 'workflow_call' }}
+          push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: |

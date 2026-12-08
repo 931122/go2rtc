@@ -1,15 +1,17 @@
 package xiaomi
 
 import (
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/AlexxIT/go2rtc/internal/streams"
 	"github.com/AlexxIT/go2rtc/pkg/core"
-	"github.com/stretchr/testify/require"
 )
 
 type mockZoomTransport struct {
@@ -44,10 +46,12 @@ func TestPC02ZoomBridgeAndAPI(t *testing.T) {
 	noop := func(string) (core.Producer, error) { return nil, nil }
 	streams.HandleFunc("xiaomi", noop)
 
-	_, err := streams.New("zoom_pc02", "xiaomi://1000001:cn@192.0.2.20?did=200000002&model=xiaomi.camera.pc02&subtype=2")
-	require.NoError(t, err)
-	_, err = streams.New("zoom_old", "xiaomi://1000001:cn@192.0.2.10?did=100000001&model=chuangmi.camera.021a04&subtype=2")
-	require.NoError(t, err)
+	if _, err := streams.New("zoom_pc02", "xiaomi://1000001:cn@192.0.2.20?did=200000002&model=xiaomi.camera.pc02&subtype=2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := streams.New("zoom_old", "xiaomi://1000001:cn@192.0.2.10?did=100000001&model=chuangmi.camera.021a04&subtype=2"); err != nil {
+		t.Fatal(err)
+	}
 
 	mock := &mockZoomTransport{ratio: 10}
 	origTransport := activeZoomTransport
@@ -67,26 +71,36 @@ func TestPC02ZoomBridgeAndAPI(t *testing.T) {
 	})
 
 	var bridge onvifPTZBridge
-	require.True(t, bridge.SupportsZoom("zoom_pc02"))
-	require.False(t, bridge.SupportsZoom("zoom_old"))
+	if !bridge.SupportsZoom("zoom_pc02") || bridge.SupportsZoom("zoom_old") {
+		t.Fatal("unexpected SupportsZoom results")
+	}
 
-	// AbsoluteZoom 0.5 -> ratio 65 (6.5x)
-	require.NoError(t, bridge.AbsoluteZoom("zoom_pc02", 0.5))
+	if err := bridge.AbsoluteZoom("zoom_pc02", 0.5); err != nil {
+		t.Fatal(err)
+	}
 	pos, ok := bridge.ZoomPosition("zoom_pc02")
-	require.True(t, ok)
-	require.InDelta(t, 0.5, pos, 0.01)
+	if !ok || math.Abs(pos-0.5) > 0.01 {
+		t.Fatalf("unexpected zoom position: %v ok=%v", pos, ok)
+	}
 
-	// RelativeZoom -0.1 -> ratio 54
-	require.NoError(t, bridge.RelativeZoom("zoom_pc02", -0.1))
-	require.Equal(t, []int{65, 54}, mock.getHistory())
+	if err := bridge.RelativeZoom("zoom_pc02", -0.1); err != nil {
+		t.Fatal(err)
+	}
+	if got := mock.getHistory(); !reflect.DeepEqual(got, []int{65, 54}) {
+		t.Fatalf("history = %v, want [65 54]", got)
+	}
 
-	// ContinuousZoom in (+) immediately steps +10 -> 64, then Stop cancels ticker
-	require.NoError(t, bridge.ContinuousZoom("zoom_pc02", 1.0))
-	require.Equal(t, []int{65, 54, 64}, mock.getHistory())
-	require.NoError(t, bridge.ContinuousZoom("zoom_pc02", 0))
+	if err := bridge.ContinuousZoom("zoom_pc02", 1.0); err != nil {
+		t.Fatal(err)
+	}
+	if got := mock.getHistory(); !reflect.DeepEqual(got, []int{65, 54, 64}) {
+		t.Fatalf("history = %v, want [65 54 64]", got)
+	}
+	if err := bridge.ContinuousZoom("zoom_pc02", 0); err != nil {
+		t.Fatal(err)
+	}
 	time.Sleep(50 * time.Millisecond)
 
-	// HTTP /api/xiaomi/zoom GET & POST
 	lanMotionMu.Lock()
 	lanMotionDevices["200000002"] = &lanMotionDevice{
 		did:    "200000002",
@@ -105,25 +119,27 @@ func TestPC02ZoomBridgeAndAPI(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/xiaomi/zoom?did=200000002&x=3.5", nil)
 	w := httptest.NewRecorder()
 	apiXiaomiZoom(w, r)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"ratio":35`)
-	require.Contains(t, w.Body.String(), `"via":"lan"`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ratio":35`) || !strings.Contains(w.Body.String(), `"via":"lan"`) {
+		t.Fatalf("unexpected POST /api/xiaomi/zoom: %d %s", w.Code, w.Body.String())
+	}
 
 	r = httptest.NewRequest(http.MethodGet, "/api/xiaomi/zoom?did=200000002", nil)
 	w = httptest.NewRecorder()
 	apiXiaomiZoom(w, r)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"zoom":3.5`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"zoom":3.5`) {
+		t.Fatalf("unexpected GET /api/xiaomi/zoom: %d %s", w.Code, w.Body.String())
+	}
 }
 
 func TestParseMIoTZoomPropResp(t *testing.T) {
 	v, err := parseMIoTZoomPropResp([]byte(`{"id":1,"result":[{"did":"200000002","siid":2,"piid":20,"value":35,"code":0}]}`), true)
-	require.NoError(t, err)
-	require.Equal(t, 35, v)
-
-	_, err = parseMIoTZoomPropResp([]byte(`{"id":2,"result":[{"did":"200000002","siid":2,"piid":20,"code":0}]}`), false)
-	require.NoError(t, err)
-
-	_, err = parseMIoTZoomPropResp([]byte(`{"id":3,"result":[{"did":"200000002","siid":2,"piid":20,"code":-4004}]}`), false)
-	require.Error(t, err)
+	if err != nil || v != 35 {
+		t.Fatalf("got v=%d err=%v, want 35 nil", v, err)
+	}
+	if _, err = parseMIoTZoomPropResp([]byte(`{"id":2,"result":[{"did":"200000002","siid":2,"piid":20,"code":0}]}`), false); err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if _, err = parseMIoTZoomPropResp([]byte(`{"id":3,"result":[{"did":"200000002","siid":2,"piid":20,"code":-4004}]}`), false); err == nil {
+		t.Fatal("expected error for code -4004")
+	}
 }

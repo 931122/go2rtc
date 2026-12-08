@@ -1,15 +1,16 @@
 package onvif
 
 import (
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/AlexxIT/go2rtc/pkg/core"
-	"github.com/stretchr/testify/require"
 )
 
 type mockPTZHandler struct {
@@ -64,34 +65,25 @@ func TestONVIFPTZDispatch(t *testing.T) {
 		return w
 	}
 
-	// 1. Device / Media / PTZ GetServiceCapabilities even when envelope declares all namespaces
 	allNS := `xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl"`
-	w := call("/onvif/device_service", `<s:Envelope `+allNS+`><s:Body><tds:GetServiceCapabilities/></s:Body></s:Envelope>`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), "tds:GetServiceCapabilitiesResponse")
+	for _, tc := range []struct {
+		path string
+		body string
+		want string
+	}{
+		{"/onvif/device_service", `<s:Envelope ` + allNS + `><s:Body><tds:GetServiceCapabilities/></s:Body></s:Envelope>`, "tds:GetServiceCapabilitiesResponse"},
+		{"/onvif/media_service", `<s:Envelope ` + allNS + `><s:Body><trt:GetServiceCapabilities/></s:Body></s:Envelope>`, "trt:GetServiceCapabilitiesResponse"},
+		{"/onvif/ptz_service", `<s:Envelope ` + allNS + `><s:Body><tptz:GetServiceCapabilities/></s:Body></s:Envelope>`, "tptz:GetServiceCapabilitiesResponse"},
+		{"/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetNodes/></s:Body></s:Envelope>`, "ContinuousPanTiltVelocitySpace"},
+		{"/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetConfigurationOptions/></s:Body></s:Envelope>`, "PTZConfigurationOptions"},
+		{"/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetStatus><tptz:ProfileToken>cam_miss</tptz:ProfileToken></tptz:GetStatus></s:Body></s:Envelope>`, `x="-0.2500" y="0.5000"`},
+	} {
+		w := call(tc.path, tc.body)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), tc.want) {
+			t.Fatalf("%s: code=%d want %q in %s", tc.path, w.Code, tc.want, w.Body.String())
+		}
+	}
 
-	w = call("/onvif/media_service", `<s:Envelope `+allNS+`><s:Body><trt:GetServiceCapabilities/></s:Body></s:Envelope>`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), "trt:GetServiceCapabilitiesResponse")
-
-	w = call("/onvif/ptz_service", `<s:Envelope `+allNS+`><s:Body><tptz:GetServiceCapabilities/></s:Body></s:Envelope>`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), "tptz:GetServiceCapabilitiesResponse")
-
-	// 2. GetNodes & GetConfigurationOptions & GetStatus
-	w = call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetNodes/></s:Body></s:Envelope>`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), "ContinuousPanTiltVelocitySpace")
-
-	w = call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetConfigurationOptions/></s:Body></s:Envelope>`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), "PTZConfigurationOptions")
-
-	w = call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetStatus><tptz:ProfileToken>cam_miss</tptz:ProfileToken></tptz:GetStatus></s:Body></s:Envelope>`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `x="-0.2500" y="0.5000"`)
-
-	// 3. ContinuousMove directions + zero-velocity stop + explicit Stop
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:ContinuousMove><tptz:ProfileToken>cam_miss</tptz:ProfileToken><tptz:Velocity><tt:PanTilt x="-0.8" y="0.1"/></tptz:Velocity></tptz:ContinuousMove></s:Body></s:Envelope>`)
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:ContinuousMove><tptz:ProfileToken>cam_miss</tptz:ProfileToken><tptz:Velocity><tt:PanTilt x="0.8" y="0"/></tptz:Velocity></tptz:ContinuousMove></s:Body></s:Envelope>`)
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:ContinuousMove><tptz:ProfileToken>cam_miss</tptz:ProfileToken><tptz:Velocity><tt:PanTilt x="0" y="0.6"/></tptz:Velocity></tptz:ContinuousMove></s:Body></s:Envelope>`)
@@ -99,39 +91,39 @@ func TestONVIFPTZDispatch(t *testing.T) {
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:ContinuousMove><tptz:ProfileToken>cam_miss</tptz:ProfileToken><tptz:Velocity><tt:PanTilt x="0" y="0"/></tptz:Velocity></tptz:ContinuousMove></s:Body></s:Envelope>`)
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:Stop><tptz:ProfileToken>cam_miss</tptz:ProfileToken></tptz:Stop></s:Body></s:Envelope>`)
 
-	require.Equal(t, []string{
-		"cam_miss:left",
-		"cam_miss:right",
-		"cam_miss:up",
-		"cam_miss:down",
-		"cam_miss:stop",
-		"cam_miss:stop",
-	}, mock.getMoves())
+	want := []string{"cam_miss:left", "cam_miss:right", "cam_miss:up", "cam_miss:down", "cam_miss:stop", "cam_miss:stop"}
+	if got := mock.getMoves(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("moves = %v, want %v", got, want)
+	}
 
-	// 4. ContinuousMove with short Timeout auto-stops
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:ContinuousMove><tptz:ProfileToken>cam_miss</tptz:ProfileToken><tptz:Velocity><tt:PanTilt x="0.5" y="0"/></tptz:Velocity><tptz:Timeout>PT0.05S</tptz:Timeout></tptz:ContinuousMove></s:Body></s:Envelope>`)
-	require.Eventually(t, func() bool {
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
 		moves := mock.getMoves()
-		return len(moves) == 8 && moves[6] == "cam_miss:right" && moves[7] == "cam_miss:stop"
-	}, time.Second, 15*time.Millisecond)
+		if len(moves) == 8 && moves[6] == "cam_miss:right" && moves[7] == "cam_miss:stop" {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("auto-stop did not fire; moves=%v", mock.getMoves())
 }
 
 func TestExtractCodecResolution(t *testing.T) {
-	// Real H265 2304x1296 SPS from MJSXJ06CM main stream
 	w, h := extractCodecResolution(&core.Codec{
 		Name:     core.CodecH265,
 		FmtpLine: "sprop-vps=QAEMAf//AWAAAAMAAAMAAAMAAAMAlqwJ;sprop-sps=QgEBAWAAAAMAAAMAAAMAAAMAlqABICAFEWNrkkya5ZwCAAAH0gAAnGgQ;sprop-pps=RAHgdrAmQA==",
 	})
-	require.Equal(t, 2304, w)
-	require.Equal(t, 1296, h)
+	if w != 2304 || h != 1296 {
+		t.Fatalf("got %dx%d, want 2304x1296", w, h)
+	}
 
-	// Real H265 640x360 SPS from MJSXJ06CM sub stream
 	w, h = extractCodecResolution(&core.Codec{
 		Name:     core.CodecH265,
 		FmtpLine: "sprop-vps=QAEMAf//AWAAAAMAAAMAAAMAAAMAlqwJ;sprop-sps=QgEBAWAAAAMAAAMAAAMAAAMAlqAFAgFpY2uSTJrlnAIAAAfSAACcaBA=;sprop-pps=RAHgdrAmQA==",
 	})
-	require.Equal(t, 640, w)
-	require.Equal(t, 360, h)
+	if w != 640 || h != 360 {
+		t.Fatalf("got %dx%d, want 640x360", w, h)
+	}
 }
 
 type mockPTZZoomHandler struct {
@@ -140,13 +132,8 @@ type mockPTZZoomHandler struct {
 	zoomPos float64
 }
 
-func (m *mockPTZZoomHandler) SupportsZoom(streamName string) bool {
-	return streamName == "cam_zoom"
-}
-
-func (m *mockPTZZoomHandler) SupportsPTZ(streamName string) bool {
-	return streamName == "cam_zoom"
-}
+func (m *mockPTZZoomHandler) SupportsZoom(streamName string) bool { return streamName == "cam_zoom" }
+func (m *mockPTZZoomHandler) SupportsPTZ(streamName string) bool  { return streamName == "cam_zoom" }
 
 func (m *mockPTZZoomHandler) ContinuousZoom(streamName string, velocity float64) error {
 	m.mu.Lock()
@@ -209,21 +196,26 @@ func TestONVIFZoomDispatchAndSpaces(t *testing.T) {
 		return w
 	}
 
-	w := call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetNodes/></s:Body></s:Envelope>`)
-	require.Contains(t, w.Body.String(), "ContinuousZoomVelocitySpace")
-
-	w = call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetConfigurations/></s:Body></s:Envelope>`)
-	require.Contains(t, w.Body.String(), "ZoomLimits")
-	require.Contains(t, w.Body.String(), "DefaultContinuousZoomVelocitySpace")
-
-	w = call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetStatus><tptz:ProfileToken>cam_zoom</tptz:ProfileToken></tptz:GetStatus></s:Body></s:Envelope>`)
-	require.Contains(t, w.Body.String(), `<tt:Zoom x="0.2500"`)
+	if w := call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetNodes/></s:Body></s:Envelope>`); !strings.Contains(w.Body.String(), "ContinuousZoomVelocitySpace") {
+		t.Fatalf("missing ContinuousZoomVelocitySpace: %s", w.Body.String())
+	}
+	if w := call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetConfigurations/></s:Body></s:Envelope>`); !strings.Contains(w.Body.String(), "ZoomLimits") || !strings.Contains(w.Body.String(), "DefaultContinuousZoomVelocitySpace") {
+		t.Fatalf("missing ZoomLimits in GetConfigurations: %s", w.Body.String())
+	}
+	if w := call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:GetStatus><tptz:ProfileToken>cam_zoom</tptz:ProfileToken></tptz:GetStatus></s:Body></s:Envelope>`); !strings.Contains(w.Body.String(), `<tt:Zoom x="0.2500"`) {
+		t.Fatalf("missing Zoom status: %s", w.Body.String())
+	}
 
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:ContinuousMove><tptz:ProfileToken>cam_zoom</tptz:ProfileToken><tptz:Velocity><tt:Zoom x="0.5"/></tptz:Velocity></tptz:ContinuousMove></s:Body></s:Envelope>`)
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:Stop><tptz:ProfileToken>cam_zoom</tptz:ProfileToken><tptz:PanTilt>false</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop></s:Body></s:Envelope>`)
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:RelativeMove><tptz:ProfileToken>cam_zoom</tptz:ProfileToken><tptz:Translation><tt:Zoom x="-0.2"/></tptz:Translation></tptz:RelativeMove></s:Body></s:Envelope>`)
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:AbsoluteMove><tptz:ProfileToken>cam_zoom</tptz:ProfileToken><tptz:Position><tt:Zoom x="0.8"/></tptz:Position></tptz:AbsoluteMove></s:Body></s:Envelope>`)
 
-	require.Equal(t, []string{"cont:+", "cont:0", "rel", "abs"}, mock.zoomOps)
-	require.InDelta(t, 0.8, mock.zoomPos, 1e-6)
+	wantOps := []string{"cont:+", "cont:0", "rel", "abs"}
+	if !reflect.DeepEqual(mock.zoomOps, wantOps) {
+		t.Fatalf("zoomOps = %v, want %v", mock.zoomOps, wantOps)
+	}
+	if math.Abs(mock.zoomPos-0.8) > 1e-6 {
+		t.Fatalf("zoomPos = %v, want 0.8", mock.zoomPos)
+	}
 }

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/AlexxIT/go2rtc/pkg/onvif"
-	"github.com/stretchr/testify/require"
 )
 
 func TestONVIFEventsPullPointLifecycle(t *testing.T) {
@@ -32,33 +31,39 @@ func TestONVIFEventsPullPointLifecycle(t *testing.T) {
 
 	// 1. Capabilities & EventProperties & ServiceCapabilities
 	w := call("/onvif/event_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tev:GetServiceCapabilities xmlns:tev="http://www.onvif.org/ver10/events/wsdl"/></s:Body></s:Envelope>`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `WSPullPointSupport="true"`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `WSPullPointSupport="true"`) {
+		t.Fatalf("unexpected GetServiceCapabilities: code=%d body=%s", w.Code, w.Body.String())
+	}
 
 	w = call("/onvif/event_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tev:GetEventProperties xmlns:tev="http://www.onvif.org/ver10/events/wsdl"/></s:Body></s:Envelope>`)
-	require.Equal(t, http.StatusOK, w.Code)
 	var v any
-	require.NoError(t, xml.Unmarshal(w.Body.Bytes(), &v))
-	require.Contains(t, w.Body.String(), "CellMotionDetector")
-	require.Contains(t, w.Body.String(), `Name="IsMotion"`)
+	if w.Code != http.StatusOK || xml.Unmarshal(w.Body.Bytes(), &v) != nil || !strings.Contains(w.Body.String(), "CellMotionDetector") || !strings.Contains(w.Body.String(), `Name="IsMotion"`) {
+		t.Fatalf("unexpected GetEventProperties: code=%d body=%s", w.Code, w.Body.String())
+	}
 
 	// 2. CreatePullPointSubscription
 	w = call("/onvif/event_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tev:CreatePullPointSubscription xmlns:tev="http://www.onvif.org/ver10/events/wsdl"><tev:InitialTerminationTime>PT60S</tev:InitialTerminationTime></tev:CreatePullPointSubscription></s:Body></s:Envelope>`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.NoError(t, xml.Unmarshal(w.Body.Bytes(), &v))
+	if w.Code != http.StatusOK || xml.Unmarshal(w.Body.Bytes(), &v) != nil {
+		t.Fatalf("unexpected CreatePullPointSubscription: code=%d", w.Code)
+	}
 	subAddr := onvif.FindTagValue(w.Body.Bytes(), "Address")
-	require.Contains(t, subAddr, "/onvif/event_service?sub=")
+	if !strings.Contains(subAddr, "/onvif/event_service?sub=") {
+		t.Fatalf("unexpected subAddr: %q", subAddr)
+	}
 	u, err := url.Parse(subAddr)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("url.Parse: %v", err)
+	}
 	subPath := u.RequestURI()
 
 	// 3. First PullMessages immediately returns Initialized state
 	w = call(subPath, `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tev:PullMessages xmlns:tev="http://www.onvif.org/ver10/events/wsdl"><tev:Timeout>PT2S</tev:Timeout><tev:MessageLimit>10</tev:MessageLimit></tev:PullMessages></s:Body></s:Envelope>`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.NoError(t, xml.Unmarshal(w.Body.Bytes(), &v))
-	require.Contains(t, w.Body.String(), `PropertyOperation="Initialized"`)
-	require.Contains(t, w.Body.String(), `Value="pc02_miss_hd"`)
-	require.Contains(t, w.Body.String(), `Value="false"`)
+	if w.Code != http.StatusOK || xml.Unmarshal(w.Body.Bytes(), &v) != nil ||
+		!strings.Contains(w.Body.String(), `PropertyOperation="Initialized"`) ||
+		!strings.Contains(w.Body.String(), `Value="pc02_miss_hd"`) ||
+		!strings.Contains(w.Body.String(), `Value="false"`) {
+		t.Fatalf("unexpected initial PullMessages: %s", w.Body.String())
+	}
 
 	// 4. Blocking PullMessages wakes up immediately when motion event is published
 	done := make(chan string, 1)
@@ -71,19 +76,23 @@ func TestONVIFEventsPullPointLifecycle(t *testing.T) {
 
 	select {
 	case respBody := <-done:
-		require.NoError(t, xml.Unmarshal([]byte(respBody), &v))
-		require.Contains(t, respBody, `PropertyOperation="Changed"`)
-		require.Contains(t, respBody, `Name="IsMotion" Value="true"`)
+		if xml.Unmarshal([]byte(respBody), &v) != nil ||
+			!strings.Contains(respBody, `PropertyOperation="Changed"`) ||
+			!strings.Contains(respBody, `Name="IsMotion" Value="true"`) {
+			t.Fatalf("unexpected changed PullMessages: %s", respBody)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("PullMessages did not wake up on motion event")
 	}
 
 	// 5. Renew & Unsubscribe
 	w = call(subPath, `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><wsnt:Renew xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"><wsnt:TerminationTime>PT120S</wsnt:TerminationTime></wsnt:Renew></s:Body></s:Envelope>`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), "RenewResponse")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "RenewResponse") {
+		t.Fatalf("unexpected Renew: %d %s", w.Code, w.Body.String())
+	}
 
 	w = call(subPath, `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><wsnt:Unsubscribe xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2"/></s:Body></s:Envelope>`)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), "UnsubscribeResponse")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "UnsubscribeResponse") {
+		t.Fatalf("unexpected Unsubscribe: %d %s", w.Code, w.Body.String())
+	}
 }

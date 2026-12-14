@@ -2,12 +2,17 @@ name: Sync Upstream and Publish
 
 on:
   schedule:
-    # Daily at 03:00 Asia/Shanghai (19:00 UTC)
+    # Daily at 03:00 Asia/Shanghai (19:00 UTC) - only syncs when a new stable release is published
     - cron: '0 19 * * *'
   workflow_dispatch:
     inputs:
+      target_tag:
+        description: 'Optional upstream release tag to sync (leave empty for latest stable release)'
+        required: false
+        default: ''
+        type: string
       force_build:
-        description: 'Force build and publish Docker images even if upstream has no new commits'
+        description: 'Force build and publish Docker images even if no new stable release'
         required: false
         default: false
         type: boolean
@@ -22,15 +27,17 @@ concurrency:
 
 jobs:
   sync:
-    name: Sync AlexxIT/go2rtc master
+    name: Sync AlexxIT/go2rtc stable release
     runs-on: ubuntu-latest
     outputs:
       updated: ${{ steps.merge.outputs.updated }}
       sha: ${{ steps.merge.outputs.sha }}
+      tag: ${{ steps.merge.outputs.tag }}
     steps:
       - name: Checkout fork
         uses: actions/checkout@v7
         with:
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
           ref: master
           fetch-depth: 0
 
@@ -40,30 +47,99 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Fetch and merge upstream
+      - name: Fetch and merge upstream stable release
         id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_SYNC_TOKEN: ${{ secrets.SYNC_TOKEN != '' }}
+          INPUT_TAG: ${{ inputs.target_tag }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git remote add upstream https://github.com/AlexxIT/go2rtc.git
-          git fetch upstream master
 
-          if git merge-base --is-ancestor upstream/master HEAD; then
-            echo "Already up to date with AlexxIT/go2rtc master."
+          if [ -n "${INPUT_TAG}" ]; then
+            TARGET_TAG="${INPUT_TAG}"
+          else
+            TARGET_TAG=$(curl -fsSL \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/AlexxIT/go2rtc/releases/latest \
+              | jq -r '.tag_name // empty')
+          fi
+
+          if [ -z "${TARGET_TAG}" ]; then
+            echo "::error::Failed to resolve latest stable release tag from AlexxIT/go2rtc."
+            exit 1
+          fi
+
+          echo "Target upstream stable release: ${TARGET_TAG}"
+          echo "tag=${TARGET_TAG}" >> "$GITHUB_OUTPUT"
+
+          git fetch --force upstream "refs/tags/${TARGET_TAG}:refs/tags/${TARGET_TAG}"
+          TARGET_COMMIT=$(git rev-parse "refs/tags/${TARGET_TAG}^{commit}")
+
+          if git merge-base --is-ancestor "${TARGET_COMMIT}" HEAD; then
+            echo "Already up to date with upstream stable release ${TARGET_TAG} (${TARGET_COMMIT})."
             echo "updated=false" >> "$GITHUB_OUTPUT"
             echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          if ! git merge --no-edit upstream/master; then
-            echo "::error::Merge conflict with upstream AlexxIT/go2rtc. Please resolve locally."
-            git merge --abort || true
-            exit 1
+          set +e
+          git merge --no-commit --no-ff "${TARGET_COMMIT}"
+          MERGE_RC=$?
+          set -e
+
+          if [ "${MERGE_RC}" -ne 0 ]; then
+            CONFLICTS=$(git diff --name-only --diff-filter=U)
+            NON_WF_CONFLICTS=""
+            while IFS= read -r f; do
+              [ -z "$f" ] && continue
+              if [ "${HAS_SYNC_TOKEN}" = "true" ] || [ "$f" = ".github/workflows/sync-upstream.yml" ] || [[ "$f" != .github/workflows/* ]]; then
+                NON_WF_CONFLICTS="${NON_WF_CONFLICTS}${f}"$'\n'
+              fi
+            done <<< "${CONFLICTS}"
+
+            if [ -n "${NON_WF_CONFLICTS}" ]; then
+              echo "::error::Merge conflict with upstream AlexxIT/go2rtc ${TARGET_TAG}. Please resolve locally."
+              printf 'Conflicting files:\n%s' "${NON_WF_CONFLICTS}"
+              git merge --abort || true
+              exit 1
+            fi
+
+            while IFS= read -r f; do
+              [ -z "$f" ] && continue
+              if git cat-file -e "HEAD:${f}" 2>/dev/null; then
+                git checkout HEAD -- "$f"
+              else
+                git rm -f "$f"
+              fi
+            done <<< "${CONFLICTS}"
           fi
 
-          echo "Running Xiaomi & ONVIF unit tests (-race)..."
+          if [ "${HAS_SYNC_TOKEN}" != "true" ]; then
+            WF_CHANGED=$(git diff --cached --name-only -- .github/workflows/ || true)
+            if [ -n "${WF_CHANGED}" ]; then
+              echo "::notice::Skipping upstream .github/workflows/* updates because GITHUB_TOKEN lacks workflow permission (set SYNC_TOKEN secret with workflow scope to include them)."
+              while IFS= read -r f; do
+                [ -z "$f" ] && continue
+                [ "$f" = ".github/workflows/sync-upstream.yml" ] && continue
+                if git cat-file -e "HEAD:${f}" 2>/dev/null; then
+                  git checkout HEAD -- "$f"
+                else
+                  git rm -f "$f"
+                fi
+              done <<< "${WF_CHANGED}"
+            fi
+          fi
+
+          git commit -m "chore(sync): merge upstream AlexxIT/go2rtc ${TARGET_TAG}"
+
+          echo "Verifying build and Xiaomi & ONVIF unit tests (-race)..."
+          go build -o /dev/null .
           go test -race ./pkg/xiaomi/... ./internal/xiaomi/... ./pkg/onvif/... ./internal/onvif/...
 
           git push origin master
@@ -103,7 +179,6 @@ jobs:
           context: .
           file: docker/Dockerfile
           platforms: linux/amd64,linux/arm64,linux/arm/v7
-          build-args: GO_VERSION=1.27
           pull: true
           push: true
           tags: ghcr.io/${{ github.repository }}:master
@@ -123,6 +198,9 @@ jobs:
           fetch-depth: 0
 
       - name: Update ha-addon/config.yaml version after image push
+        env:
+          SYNC_UPDATED: ${{ needs.sync.outputs.updated }}
+          SYNC_TAG: ${{ needs.sync.outputs.tag }}
         run: |
           set -euo pipefail
           if [ ! -f ha-addon/config.yaml ]; then
@@ -136,6 +214,11 @@ jobs:
           sed -i -E "s|^version: .*|version: \"${NEW_VER}\"|" ha-addon/config.yaml
           if ! git diff --quiet ha-addon/config.yaml; then
             git add ha-addon/config.yaml
-            git commit -m "chore(ha-addon): bump version to ${NEW_VER} [skip ci]"
+            if [ "${SYNC_UPDATED}" = "true" ] && [ -n "${SYNC_TAG}" ]; then
+              MSG="chore(ha-addon): bump version to ${NEW_VER} (upstream ${SYNC_TAG}) [skip ci]"
+            else
+              MSG="chore(ha-addon): bump version to ${NEW_VER} [skip ci]"
+            fi
+            git commit -m "${MSG}"
             git push origin master
           fi

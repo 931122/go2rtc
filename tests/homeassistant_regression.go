@@ -36,6 +36,7 @@ func newHARegression(t *scenario, root, binary string, ip string, configure func
 	ha.client = &http.Client{Transport: transport, Timeout: 15 * time.Second}
 	ha.s = newConfiguredServer(t, root, binary, serverOptions{yamlConfig: true, configure: func(s *server, c map[string]any) {
 		c["app"] = map[string]any{"modules": []string{"api", "exec", "ffmpeg", "http", "mjpeg", "onvif", "rtmp", "rtsp", "srtp", "webrtc", "ws"}}
+		c["srtp"] = map[string]string{"listen": fmt.Sprintf(":%d", allocatePorts(t, 1))}
 		c["api"] = map[string]any{"listen": "", "unix_listen": ha.socket, "local_auth": true, "username": "ha", "password": "secret", "allow_paths": []string{"/", "/api", "/api/frame.jpeg", "/api/preload", "/api/schemes", "/api/streams", "/api/webrtc", "/api/ws"}}
 		c["exec"] = map[string]any{"allow_paths": []string{"ffmpeg"}}
 		filters := map[string]any{"loopback": true, "networks": []string{"udp4", "tcp4"}}
@@ -128,7 +129,7 @@ func newCompatibilityViewer(t *scenario, conn *websocket.Conn, ip string, server
 	must(t, err)
 	pc.OnTrack(func(tr *pion.TrackRemote, _ *pion.RTPReceiver) {
 		codec := strings.ToLower(tr.Codec().MimeType)
-		if codec != "video/h264" && (codec != "audio/opus" || !audio) {
+		if codec != "video/h264" && (codec != "audio/g722" || !audio) {
 			v.unexpected.Store(true)
 		}
 		for {
@@ -144,7 +145,7 @@ func newCompatibilityViewer(t *scenario, conn *websocket.Conn, ip string, server
 				if p.Marker {
 					v.video.Add(1)
 				}
-			case "audio/opus":
+			case "audio/g722":
 				v.audio.Add(1)
 			}
 		}

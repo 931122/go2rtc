@@ -1,4 +1,4 @@
-package pcm
+package pipe
 
 import (
 	"encoding/json"
@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/AlexxIT/go2rtc/pkg/core"
+	"github.com/AlexxIT/go2rtc/pkg/transcode"
 )
 
 // PipeWriter is an open writable destination. Close interrupts
@@ -44,6 +45,9 @@ func NewBackchannel(wr PipeWriter, audio string) (*Backchannel, error) {
 				Kind:      core.KindAudio,
 				Direction: core.DirectionSendonly,
 				Codecs:    []*core.Codec{codec},
+
+				// Only concrete formats supported by the PCM converter.
+				AllowTranscode: transcode.CanTranscode(codec, codec),
 			}},
 		},
 		Writer: wr,
@@ -59,9 +63,35 @@ func (p *Backchannel) AddTrack(media *core.Media, codec *core.Codec, track *core
 		return fmt.Errorf("%s: backchannel cannot add another track", p.FormatName)
 	}
 
-	// Write the container header before any audio reaches the transport.
+	handler := func(packet *core.Packet) {
+		n, err := p.Writer.Write(packet.Payload)
+		p.sent.Add(int64(n))
+		if err != nil {
+			_ = p.Writer.Close()
+		}
+	}
+
+	// Copy-only consumers use the original track format because
+	// the negotiated codec may contain wildcard parameters.
+	dst := track.Codec
+
+	if media.AllowTranscode {
+		dst = codec
+
+		// Codec negotiation has already checked conversion support.
+		// Avoid converting identical formats.
+		if !transcode.SameFormat(dst, track.Codec) {
+			handler = transcode.Handler(dst, track.Codec, handler)
+			if handler == nil {
+				return fmt.Errorf("%s: unsupported audio transcoding", p.FormatName)
+			}
+		}
+	}
+
+	// Write the container header for the actual output format
+	// before any audio reaches the transport.
 	if p.Header != nil {
-		b := p.Header(track.Codec)
+		b := p.Header(dst)
 		if len(b) == 0 {
 			return fmt.Errorf("%s: unsupported backchannel header format", p.FormatName)
 		}
@@ -73,14 +103,8 @@ func (p *Backchannel) AddTrack(media *core.Media, codec *core.Codec, track *core
 		}
 	}
 
-	sender := core.NewSender(media, track.Codec)
-	sender.Handler = func(packet *core.Packet) {
-		n, err := p.Writer.Write(packet.Payload)
-		p.sent.Add(int64(n))
-		if err != nil {
-			_ = p.Writer.Close()
-		}
-	}
+	sender := core.NewSender(media, dst)
+	sender.Handler = handler
 	sender.HandleRTP(track)
 	p.Senders = append(p.Senders, sender)
 	return nil

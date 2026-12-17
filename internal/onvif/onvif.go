@@ -48,16 +48,7 @@ func Init() {
 	// ONVIF client autodiscovery
 	api.HandleFunc("api/onvif", apiOnvif)
 
-	// Optional per-camera virtual ONVIF servers (independent ports/MACs/UUIDs/events)
-	initVirtualCameras()
-
-	// ONVIF server WS-Discovery responder (UDP 239.255.255.250:3702)
-	go startDiscovery()
-
-	// Warm up stream resolutions in background so NVR discovery/verify gets instant real dimensions
-	time.AfterFunc(2*time.Second, func() {
-		allStreamConfigs()
-	})
+	initExt()
 }
 
 var log zerolog.Logger
@@ -89,10 +80,10 @@ func streamOnvif(rawURL string) (core.Producer, error) {
 }
 
 func onvifDeviceService(w http.ResponseWriter, r *http.Request) {
-	handleONVIFRequest(w, r, nil)
-}
+	if handleExtONVIF(w, r, nil) {
+		return
+	}
 
-func handleONVIFRequest(w http.ResponseWriter, r *http.Request, cam *virtualCamera) {
 	b, err := io.ReadAll(r.Body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -105,7 +96,6 @@ func handleONVIFRequest(w http.ResponseWriter, r *http.Request, cam *virtualCame
 		return
 	}
 
-	log.Debug().Str("remote", r.RemoteAddr).Str("path", r.URL.Path).Str("op", operation).Msg("[onvif] request")
 	log.Trace().Msgf("[onvif] server request %s %s:\n%s", r.Method, r.RequestURI, b)
 
 	if auth != nil {
@@ -127,69 +117,24 @@ func handleONVIFRequest(w http.ResponseWriter, r *http.Request, cam *virtualCame
 	}
 
 	switch operation {
-	case onvif.ServiceGetServiceCapabilities:
-		if isEventsCapabilitiesRequest(r, b) {
-			b = onvif.GetEventsServiceCapabilitiesResponse()
-		} else if isPTZCapabilitiesRequest(r, b) {
-			b = onvif.GetPTZServiceCapabilitiesResponse()
-		} else if isDeviceCapabilitiesRequest(r, b) {
-			b = onvif.GetDeviceServiceCapabilitiesResponse()
-		} else {
-			b = onvif.StaticResponse(operation)
-		}
-
-	case onvif.DeviceGetNetworkInterfaces:
-		name, mac, ip, prefix := primaryLANInterface()
-		if cam != nil && cam.MAC != "" {
-			mac = cam.MAC
-		}
-		b = onvif.GetNetworkInterfacesResponse(name, mac, ip, prefix)
-
-	case onvif.DeviceGetNetworkProtocols:
-		rtspPort, _ := strconv.Atoi(rtsp.Port)
-		httpPort := api.Port
-		if cam != nil && cam.Port > 0 {
-			httpPort = cam.Port
-		}
-		b = onvif.GetNetworkProtocolsResponse(httpPort, rtspPort)
-
-	case onvif.DeviceGetScopes:
-		if cam != nil {
-			b = onvif.GetScopesResponse(scopeSegment(cam.Name), scopeSegment(cam.Model))
-		} else {
-			b = onvif.StaticResponse(operation)
-		}
-
-	case onvif.DeviceGetSystemDateAndTime, // important for Hass
+	case onvif.ServiceGetServiceCapabilities, // important for Hass
+		onvif.DeviceGetNetworkInterfaces, // important for Hass
+		onvif.DeviceGetSystemDateAndTime, // important for Hass
 		onvif.DeviceSetSystemDateAndTime, // return just OK
 		onvif.DeviceGetDiscoveryMode,
 		onvif.DeviceGetDNS,
 		onvif.DeviceGetHostname,
 		onvif.DeviceGetNetworkDefaultGateway,
+		onvif.DeviceGetNetworkProtocols,
 		onvif.DeviceGetNTP,
+		onvif.DeviceGetScopes,
+		onvif.MediaGetVideoEncoderConfiguration,
+		onvif.MediaGetVideoEncoderConfigurations,
 		onvif.MediaGetAudioEncoderConfigurations,
+		onvif.MediaGetVideoEncoderConfigurationOptions,
 		onvif.MediaGetAudioSources,
 		onvif.MediaGetAudioSourceConfigurations:
 		b = onvif.StaticResponse(operation)
-
-	case onvif.MediaGetVideoEncoderConfiguration:
-		token := onvif.FindTagValue(b, "ConfigurationToken")
-		name := strings.TrimPrefix(token, "vec_")
-		b = onvif.GetVideoEncoderConfigurationResponseWithConfig(streamConfigFor(name))
-
-	case onvif.MediaGetVideoEncoderConfigurations:
-		b = onvif.GetVideoEncoderConfigurationsResponseWithConfig(cam.streamConfigs())
-
-	case onvif.MediaGetVideoEncoderConfigurationOptions:
-		token := onvif.FindTagValue(b, "ProfileToken")
-		if token == "" {
-			token = strings.TrimPrefix(onvif.FindTagValue(b, "ConfigurationToken"), "vec_")
-		}
-		if token != "" && cam.allowsStream(token) && streams.Get(token) != nil {
-			b = onvif.GetVideoEncoderConfigurationOptionsResponse([]onvif.StreamConfig{streamConfigFor(token)})
-		} else {
-			b = onvif.GetVideoEncoderConfigurationOptionsResponse(cam.streamConfigs())
-		}
 
 	case onvif.DeviceGetCapabilities:
 		// important for Hass: Media section
@@ -200,11 +145,7 @@ func handleONVIFRequest(w http.ResponseWriter, r *http.Request, cam *virtualCame
 
 	case onvif.DeviceGetDeviceInformation:
 		// important for Hass: SerialNumber (unique server ID)
-		if cam != nil {
-			b = onvif.GetDeviceInformationResponse(cam.Manufacturer, cam.Model, app.Version, cam.Serial)
-		} else {
-			b = onvif.GetDeviceInformationResponse("go2rtc", "go2rtc", app.Version, r.Host)
-		}
+		b = onvif.GetDeviceInformationResponse("", "go2rtc", app.Version, r.Host)
 
 	case onvif.DeviceSystemReboot:
 		b = onvif.StaticResponse(operation)
@@ -214,23 +155,23 @@ func handleONVIFRequest(w http.ResponseWriter, r *http.Request, cam *virtualCame
 		})
 
 	case onvif.MediaGetVideoSources:
-		b = onvif.GetVideoSourcesResponseWithConfig(cam.streamConfigs())
+		b = onvif.GetVideoSourcesResponse(streams.GetAllNames())
 
 	case onvif.MediaGetProfiles:
 		// important for Hass: H264 codec, width, height
-		b = onvif.GetProfilesResponseWithConfig(cam.streamConfigs())
+		b = onvif.GetProfilesResponse(streams.GetAllNames())
 
 	case onvif.MediaGetProfile:
 		token := onvif.FindTagValue(b, "ProfileToken")
-		b = onvif.GetProfileResponseWithConfig(streamConfigFor(token))
+		b = onvif.GetProfileResponse(token)
 
 	case onvif.MediaGetVideoSourceConfigurations:
 		// important for Happytime Onvif Client
-		b = onvif.GetVideoSourceConfigurationsResponseWithConfig(cam.streamConfigs())
+		b = onvif.GetVideoSourceConfigurationsResponse(streams.GetAllNames())
 
 	case onvif.MediaGetVideoSourceConfiguration:
 		token := onvif.FindTagValue(b, "ConfigurationToken")
-		b = onvif.GetVideoSourceConfigurationResponseWithConfig(streamConfigFor(token))
+		b = onvif.GetVideoSourceConfigurationResponse(token)
 
 	case onvif.MediaGetStreamUri:
 		host, _, err := net.SplitHostPort(r.Host)
@@ -250,16 +191,10 @@ func handleONVIFRequest(w http.ResponseWriter, r *http.Request, cam *virtualCame
 		b = onvif.GetSnapshotUriResponse(uri)
 
 	default:
-		if resp, ok := handleEvents(r, operation, b, cam); ok {
-			b = resp
-		} else if resp, ok := handlePTZ(operation, b, cam); ok {
-			b = resp
-		} else {
-			http.Error(w, "unsupported operation", http.StatusBadRequest)
-			log.Warn().Msgf("[onvif] unsupported operation: %s", operation)
-			log.Debug().Msgf("[onvif] unsupported request:\n%s", b)
-			return
-		}
+		http.Error(w, "unsupported operation", http.StatusBadRequest)
+		log.Warn().Msgf("[onvif] unsupported operation: %s", operation)
+		log.Debug().Msgf("[onvif] unsupported request:\n%s", b)
+		return
 	}
 
 	log.Trace().Msgf("[onvif] server response:\n%s", b)

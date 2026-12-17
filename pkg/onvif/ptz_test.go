@@ -44,12 +44,12 @@ func TestParseISODuration(t *testing.T) {
 }
 
 func TestCapabilitiesAndProfilesIncludePTZ(t *testing.T) {
-	caps := string(GetCapabilitiesResponse("192.0.2.5:1984"))
+	caps := string(ExtGetCapabilitiesResponse("192.0.2.5:1984"))
 	if !strings.Contains(caps, "<tt:XAddr>http://192.0.2.5:1984/onvif/ptz_service</tt:XAddr>") {
 		t.Fatalf("missing ptz_service XAddr in capabilities: %s", caps)
 	}
 
-	svcs := string(GetServicesResponse("192.0.2.5:1984"))
+	svcs := string(ExtGetServicesResponse("192.0.2.5:1984"))
 	if !strings.Contains(svcs, "http://www.onvif.org/ver20/ptz/wsdl") || !strings.Contains(svcs, "http://192.0.2.5:1984/onvif/ptz_service") {
 		t.Fatalf("missing ptz service in GetServices: %s", svcs)
 	}

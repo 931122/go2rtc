@@ -14,7 +14,7 @@ type MotionEvent struct {
 }
 
 func GetEventsServiceCapabilitiesResponse() []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Append(`<tev:GetServiceCapabilitiesResponse>
 	<tev:Capabilities WSSubscriptionPolicySupport="false" WSPullPointSupport="true" WSPausableSubscriptionManagerInterfaceSupport="false" MaxNotificationProducers="0" MaxPullPoints="32" PersistentNotificationStorage="false"/>
 </tev:GetServiceCapabilitiesResponse>`)
@@ -22,7 +22,7 @@ func GetEventsServiceCapabilitiesResponse() []byte {
 }
 
 func GetEventPropertiesResponse() []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Append(`<tev:GetEventPropertiesResponse>
 	<tev:TopicNamespaceLocation>http://www.onvif.org/onvif/ver10/topics/topicns.xml</tev:TopicNamespaceLocation>
 	<wsnt:FixedTopicSet>true</wsnt:FixedTopicSet>
@@ -53,7 +53,7 @@ func GetEventPropertiesResponse() []byte {
 }
 
 func CreatePullPointSubscriptionResponse(subAddr string, now, termination time.Time) []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Appendf(`<tev:CreatePullPointSubscriptionResponse>
 	<tev:SubscriptionReference>
 		<wsa:Address>%s</wsa:Address>
@@ -69,7 +69,7 @@ func CreatePullPointSubscriptionResponse(subAddr string, now, termination time.T
 }
 
 func PullMessagesResponse(now, termination time.Time, events []MotionEvent) []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Appendf(`<tev:PullMessagesResponse>
 	<tev:CurrentTime>%s</tev:CurrentTime>
 	<tev:TerminationTime>%s</tev:TerminationTime>`,
@@ -117,7 +117,7 @@ func PullMessagesResponse(now, termination time.Time, events []MotionEvent) []by
 }
 
 func RenewResponse(now, termination time.Time) []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Appendf(`<wsnt:RenewResponse>
 	<wsnt:TerminationTime>%s</wsnt:TerminationTime>
 	<wsnt:CurrentTime>%s</wsnt:CurrentTime>
@@ -129,13 +129,13 @@ func RenewResponse(now, termination time.Time) []byte {
 }
 
 func UnsubscribeResponse() []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Append(`<wsnt:UnsubscribeResponse />`)
 	return e.Bytes()
 }
 
 func SetSynchronizationPointResponse() []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Append(`<tev:SetSynchronizationPointResponse />`)
 	return e.Bytes()
 }

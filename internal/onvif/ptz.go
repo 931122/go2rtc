@@ -110,15 +110,19 @@ func extractCodecResolution(codec *core.Codec) (int, int) {
 	case core.CodecH265:
 		_, sps, _ := h265.GetParameterSet(codec.FmtpLine)
 		if len(sps) > 0 {
-			if s := h265.DecodeSPS(sps); s != nil && s.Width() > 0 && s.Height() > 0 {
-				return int(s.Width()), int(s.Height())
+			if s := h265.DecodeSPS(sps); s != nil {
+				if w, h := s.Size(); w > 0 && h > 0 {
+					return int(w), int(h)
+				}
 			}
 		}
 	case core.CodecH264:
 		sps, _ := h264.GetParameterSet(codec.FmtpLine)
 		if len(sps) > 0 {
-			if s := h264.DecodeSPS(sps); s != nil && s.Width() > 0 && s.Height() > 0 {
-				return int(s.Width()), int(s.Height())
+			if s := h264.DecodeSPS(sps); s != nil {
+				if w, h := s.Size(); w > 0 && h > 0 {
+					return int(w), int(h)
+				}
 			}
 		}
 	}

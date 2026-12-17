@@ -79,7 +79,7 @@ func ParseISODuration(s string) time.Duration {
 }
 
 func GetPTZServiceCapabilitiesResponse() []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Append(`<tptz:GetServiceCapabilitiesResponse>
 	<tptz:Capabilities EFlip="false" Reverse="false" GetCompatibleConfigurations="false" MoveStatus="true" StatusPosition="true"/>
 </tptz:GetServiceCapabilitiesResponse>`)
@@ -91,7 +91,7 @@ func GetPTZNodesResponse() []byte {
 }
 
 func GetPTZNodesResponseWithZoom(hasZoom bool) []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Append(`<tptz:GetNodesResponse>`)
 	appendPTZNode(e, "PTZNode", hasZoom)
 	e.Append(`</tptz:GetNodesResponse>`)
@@ -103,7 +103,7 @@ func GetPTZNodeResponse() []byte {
 }
 
 func GetPTZNodeResponseWithZoom(hasZoom bool) []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Append(`<tptz:GetNodeResponse>`)
 	appendPTZNode(e, "PTZNode", hasZoom)
 	e.Append(`</tptz:GetNodeResponse>`)
@@ -164,7 +164,7 @@ func GetPTZConfigurationsResponse(tokens []string) []byte {
 }
 
 func GetPTZConfigurationsResponseWithZoom(tokens []string, zoomTokens map[string]bool) []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Append(`<tptz:GetConfigurationsResponse>`)
 	if len(tokens) == 0 {
 		appendPTZConfiguration(e, "tptz:PTZConfiguration", "ptz_cfg", false)
@@ -182,7 +182,7 @@ func GetPTZConfigurationResponse(token string) []byte {
 }
 
 func GetPTZConfigurationResponseWithZoom(token string, hasZoom bool) []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Append(`<tptz:GetConfigurationResponse>`)
 	appendPTZConfiguration(e, "tptz:PTZConfiguration", token, hasZoom)
 	e.Append(`</tptz:GetConfigurationResponse>`)
@@ -214,7 +214,7 @@ func GetPTZConfigurationOptionsResponseWithZoom(hasZoom bool) []byte {
 				<tt:XRange><tt:Min>0.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
 			</tt:ZoomSpeedSpace>`
 	}
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Appendf(`<tptz:GetConfigurationOptionsResponse>
 	<tptz:PTZConfigurationOptions>
 		<tt:Spaces>
@@ -258,7 +258,7 @@ func GetPTZStatusResponseWithZoom(x, y, zoom float64, hasZoom bool) []byte {
 		zoomPos = "\n\t\t\t" + `<tt:Zoom x="` + strconv.FormatFloat(zoom, 'f', 4, 64) + `" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace"/>`
 		zoomStatus = "\n\t\t\t<tt:Zoom>IDLE</tt:Zoom>"
 	}
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Appendf(`<tptz:GetStatusResponse>
 	<tptz:PTZStatus>
 		<tt:Position>
@@ -274,13 +274,13 @@ func GetPTZStatusResponseWithZoom(x, y, zoom float64, hasZoom bool) []byte {
 }
 
 func GetPTZPresetsResponse() []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Append(`<tptz:GetPresetsResponse />`)
 	return e.Bytes()
 }
 
 func PTZEmptyResponse(operation string) []byte {
-	e := NewEnvelope()
+	e := NewExtEnvelope()
 	e.Appendf(`<tptz:%sResponse />`, operation)
 	return e.Bytes()
 }

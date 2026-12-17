@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -187,7 +188,7 @@ func (c *Conn) worker() {
 				(*ack)()
 			}
 		default:
-			fmt.Printf("%s: unknown msg: %x\n", "cs2", buf[:n])
+			fmt.Fprintf(os.Stderr, "%s: unknown msg: %x\n", "cs2", buf[:n])
 		}
 	}
 }
@@ -494,17 +495,7 @@ func (c *dataChannel) Push(b []byte) error {
 		select {
 		case c.popBuf <- c.waitData[:c.waitSize]:
 		default:
-			// For control channel (pushSize == 0), drop oldest item to avoid stalling worker.
-			if c.pushSize == 0 {
-				select {
-				case <-c.popBuf:
-				default:
-				}
-				select {
-				case c.popBuf <- c.waitData[:c.waitSize]:
-				default:
-				}
-			}
+			c.pushDropOldestIfControl(c.waitData[:c.waitSize])
 		}
 
 		c.waitData = c.waitData[c.waitSize:]

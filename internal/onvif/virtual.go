@@ -202,7 +202,7 @@ func scopeSegment(s string) string {
 func (c *virtualCamera) httpHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/onvif/", func(w http.ResponseWriter, r *http.Request) {
-		handleONVIFRequest(w, r, c)
+		handleExtONVIF(w, r, c)
 	})
 	mux.HandleFunc("/api/frame.jpeg", func(w http.ResponseWriter, r *http.Request) {
 		if src := r.URL.Query().Get("src"); src != "" && !c.allowsStream(src) {

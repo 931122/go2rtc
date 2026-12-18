@@ -127,9 +127,7 @@ func (onvifPTZBridge) MovePTZ(streamName string, dir ionvif.PTZDirection) error 
 		return errors.New("xiaomi: stream has no xiaomi did")
 	}
 
-	missProducersMu.RLock()
-	mp := missProducers[target.did]
-	missProducersMu.RUnlock()
+	mp := activeMissProducer(target.did)
 	if mp == nil || mp.Client() == nil {
 		return fmt.Errorf("xiaomi: miss stream not active for did=%s", target.did)
 	}
@@ -161,9 +159,7 @@ func (onvifPTZBridge) PTZPosition(streamName string) (float64, float64, bool) {
 		return 0, 0, false
 	}
 
-	missProducersMu.RLock()
-	mp := missProducers[target.did]
-	missProducersMu.RUnlock()
+	mp := activeMissProducer(target.did)
 	if mp == nil {
 		return 0, 0, false
 	}

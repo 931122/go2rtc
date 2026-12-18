@@ -20,7 +20,7 @@ import (
 
 var (
 	missProducersMu sync.RWMutex
-	missProducers   = map[string]*miss.Producer{}
+	missProducers   = map[string][]*miss.Producer{}
 )
 
 func initExt() {
@@ -30,6 +30,7 @@ func initExt() {
 	ionvif.RegisterPTZHandler(onvifPTZBridge{})
 
 	time.AfterFunc(3*time.Second, startLANMotionMonitors)
+	time.AfterFunc(5*time.Second, warmupZoomStates)
 }
 
 func dialXiaomiExt(u *url.URL, rawURL string) (core.Producer, error) {
@@ -55,16 +56,50 @@ func registerMissProducer(did string, mp *miss.Producer) {
 		return
 	}
 	missProducersMu.Lock()
-	missProducers[did] = mp
+	list := missProducers[did]
+	exists := false
+	for _, item := range list {
+		if item == mp {
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		missProducers[did] = append(list, mp)
+	}
 	missProducersMu.Unlock()
 
 	mp.OnClose(func() {
 		missProducersMu.Lock()
-		if missProducers[did] == mp {
+		cur := missProducers[did]
+		for i, item := range cur {
+			if item == mp {
+				cur = append(cur[:i], cur[i+1:]...)
+				break
+			}
+		}
+		if len(cur) == 0 {
 			delete(missProducers, did)
+		} else {
+			missProducers[did] = cur
 		}
 		missProducersMu.Unlock()
 	})
+}
+
+func activeMissProducer(did string) *miss.Producer {
+	missProducersMu.RLock()
+	defer missProducersMu.RUnlock()
+	list := missProducers[did]
+	for i := len(list) - 1; i >= 0; i-- {
+		if list[i] != nil && list[i].Client() != nil {
+			return list[i]
+		}
+	}
+	if len(list) > 0 {
+		return list[len(list)-1]
+	}
+	return nil
 }
 
 func apiXiaomiPTZ(w http.ResponseWriter, r *http.Request) {
@@ -75,9 +110,7 @@ func apiXiaomiPTZ(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	missProducersMu.RLock()
-	mp := missProducers[did]
-	missProducersMu.RUnlock()
+	mp := activeMissProducer(did)
 	if mp == nil || mp.Client() == nil {
 		http.Error(w, "stream not active for did", http.StatusNotFound)
 		return

@@ -151,7 +151,7 @@ func probeStreamResolution(name string) (int, int) {
 	resCacheMu.Unlock()
 
 	w, h := doProbeStreamResolution(canon)
-	ttl := 10 * time.Minute
+	ttl := 2 * time.Hour
 	if w <= 0 || h <= 0 {
 		w, h = 1920, 1080
 		ttl = 30 * time.Second
@@ -487,8 +487,20 @@ func handlePTZ(operation string, body []byte, cam *virtualCamera) ([]byte, bool)
 		return onvif.PTZEmptyResponse(operation), true
 	case onvif.PTZStop:
 		token := onvif.FindTagValue(body, "ProfileToken")
-		stopPT := strings.ToLower(strings.TrimSpace(onvif.FindTagValue(body, "PanTilt"))) != "false"
-		stopZoom := strings.ToLower(strings.TrimSpace(onvif.FindTagValue(body, "Zoom"))) != "false"
+		ptVal := strings.ToLower(strings.TrimSpace(onvif.FindTagValue(body, "PanTilt")))
+		zoomVal := strings.ToLower(strings.TrimSpace(onvif.FindTagValue(body, "Zoom")))
+		var stopPT, stopZoom bool
+		switch {
+		case ptVal == "" && zoomVal == "":
+			stopPT, stopZoom = true, true
+		case ptVal == "" && zoomVal != "":
+			stopZoom = zoomVal != "false"
+		case ptVal != "" && zoomVal == "":
+			stopPT = ptVal != "false"
+		default:
+			stopPT = ptVal != "false"
+			stopZoom = zoomVal != "false"
+		}
 		if stopPT {
 			if h := findPTZHandler(token); h != nil {
 				cancelPTZStopTimer(token)

@@ -16,21 +16,15 @@ func TestRegisterMissProducerCleanup(t *testing.T) {
 	registerMissProducer("did_test", p1)
 	registerMissProducer("did_test", p2)
 
-	// Closing p1 must not delete newer p2.
-	_ = p1.Stop()
-	missProducersMu.RLock()
-	got := missProducers["did_test"]
-	missProducersMu.RUnlock()
-	if got != p2 {
-		t.Fatalf("expected p2 to remain registered, got %v", got)
+	// Closing p2 (e.g. a short-lived sub-stream probe) must NOT remove active p1.
+	_ = p2.Stop()
+	if got := activeMissProducer("did_test"); got != p1 {
+		t.Fatalf("expected p1 to remain active after p2 closes, got %v", got)
 	}
 
-	// Closing p2 deletes the entry.
-	_ = p2.Stop()
-	missProducersMu.RLock()
-	got = missProducers["did_test"]
-	missProducersMu.RUnlock()
-	if got != nil {
+	// Closing p1 cleans up the device entry completely.
+	_ = p1.Stop()
+	if got := activeMissProducer("did_test"); got != nil {
 		t.Fatalf("expected did_test cleaned up, got %v", got)
 	}
 }

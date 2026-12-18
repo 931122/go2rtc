@@ -1,6 +1,7 @@
 package xiaomi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,17 +22,23 @@ const (
 	pc02ZoomPIID          = 20
 	pc02ZoomMin           = 10  // 1.0x
 	pc02ZoomMax           = 120 // 12.0x
-	pc02ZoomStepInterval  = 450 * time.Millisecond
+	pc02ZoomStepInterval  = 700 * time.Millisecond
 	pc02ZoomMaxContinuous = 10 * time.Second
+	pc02ZoomLANTimeout    = 600 * time.Millisecond
+	pc02ZoomLANCooldown   = 2 * time.Minute
 )
 
 type zoomDeviceState struct {
-	mu      sync.Mutex
-	ratio   int
-	synced  bool
-	lastVia string
-	stopCh  chan struct{}
-	reqID   atomic.Int32
+	mu           sync.Mutex
+	opMu         sync.Mutex // serializes hardware SetZoomRatio/GetZoomRatio calls per device
+	ratio        int
+	synced       bool
+	lastSync     time.Time
+	lastVia      string
+	lanFailUntil time.Time
+	stopCh       chan struct{}
+	gen          uint64
+	reqID        atomic.Int32
 }
 
 type zoomTransport interface {
@@ -56,6 +63,8 @@ func getZoomState(did string) *zoomDeviceState {
 	st := zoomStates[did]
 	if st == nil {
 		st = &zoomDeviceState{ratio: pc02ZoomMin}
+		// Seed reqID from timestamp so restarted processes don't collide with miio dedup window.
+		st.reqID.Store(int32(time.Now().Unix()%900000) + 1000)
 		zoomStates[did] = st
 	}
 	return st
@@ -105,11 +114,17 @@ func zoomStepForVelocity(v float64) int {
 }
 
 type zoomEndpoint struct {
-	did    string
-	ip     string
-	model  string
-	userID string
-	region string
+	did     string
+	ip      string
+	model   string
+	userID  string
+	region  string
+	lanZoom bool
+}
+
+func shouldUseLANZoom(q url.Values) bool {
+	v := strings.ToLower(strings.TrimSpace(q.Get("lan_zoom")))
+	return v == "1" || v == "true"
 }
 
 func resolveZoomEndpointByStream(streamName string) (zoomEndpoint, bool) {
@@ -134,11 +149,12 @@ func resolveZoomEndpointByStream(streamName string) (zoomEndpoint, bool) {
 		region, _ = u.User.Password()
 	}
 	return zoomEndpoint{
-		did:    did,
-		ip:     u.Hostname(),
-		model:  model,
-		userID: userID,
-		region: region,
+		did:     did,
+		ip:      u.Hostname(),
+		model:   model,
+		userID:  userID,
+		region:  region,
+		lanZoom: shouldUseLANZoom(q),
 	}, true
 }
 
@@ -171,32 +187,50 @@ func resolveZoomEndpointByDID(did string) (zoomEndpoint, bool) {
 
 type defaultZoomTransport struct{}
 
+type miotZoomPropItem struct {
+	SIID  int     `json:"siid"`
+	PIID  int     `json:"piid"`
+	Value float64 `json:"value"`
+	Code  int     `json:"code"`
+}
+
 func parseMIoTZoomPropResp(respJSON []byte, expectValue bool) (int, error) {
-	var resp struct {
-		Result []struct {
-			SIID  int `json:"siid"`
-			PIID  int `json:"piid"`
-			Value int `json:"value"`
-			Code  int `json:"code"`
-		} `json:"result"`
+	trimmed := bytes.TrimSpace(respJSON)
+	if len(trimmed) == 0 {
+		return 0, errors.New("miot zoom response empty")
 	}
-	if err := json.Unmarshal(respJSON, &resp); err != nil {
-		return 0, err
+
+	var items []miotZoomPropItem
+	if trimmed[0] == '[' {
+		// Xiaomi cloudRequest unwraps {"code":0,"result":[...]} and returns the top-level JSON array.
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return 0, err
+		}
+	} else {
+		// Local miio UDP returns {"id":N,"result":[...]}.
+		var resp struct {
+			Result []miotZoomPropItem `json:"result"`
+		}
+		if err := json.Unmarshal(trimmed, &resp); err != nil {
+			return 0, err
+		}
+		items = resp.Result
 	}
-	for _, r := range resp.Result {
+
+	for _, r := range items {
 		if r.SIID == pc02ZoomSIID && r.PIID == pc02ZoomPIID {
 			if r.Code != 0 {
 				return 0, fmt.Errorf("miot zoom prop 2.20 code=%d", r.Code)
 			}
 			if expectValue {
-				return clampZoomRatio(r.Value), nil
+				return clampZoomRatio(int(math.Round(r.Value))), nil
 			}
 			return 0, nil
 		}
 	}
-	if len(resp.Result) > 0 && resp.Result[0].Code == 0 {
+	if len(items) > 0 && items[0].Code == 0 {
 		if expectValue {
-			return clampZoomRatio(resp.Result[0].Value), nil
+			return clampZoomRatio(int(math.Round(items[0].Value))), nil
 		}
 		return 0, nil
 	}
@@ -219,7 +253,27 @@ func getDeviceLANToken(did, ip, userID, region string) (string, *lanMotionDevice
 	return tok, dev, err
 }
 
+func (st *zoomDeviceState) shouldTryLAN() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return time.Now().After(st.lanFailUntil)
+}
+
+func (st *zoomDeviceState) markLANResult(ok bool) {
+	st.mu.Lock()
+	if ok {
+		st.lanFailUntil = time.Time{}
+	} else {
+		st.lanFailUntil = time.Now().Add(pc02ZoomLANCooldown)
+	}
+	st.mu.Unlock()
+}
+
 func (defaultZoomTransport) GetZoomRatio(did, ip, userID, region string) (int, string, error) {
+	return getZoomRatioWithLAN(did, ip, userID, region, false)
+}
+
+func getZoomRatioWithLAN(did, ip, userID, region string, tryLAN bool) (int, string, error) {
 	st := getZoomState(did)
 	id := st.reqID.Add(1)
 	if id <= 0 || id > 1000000 {
@@ -228,18 +282,21 @@ func (defaultZoomTransport) GetZoomRatio(did, ip, userID, region string) (int, s
 	}
 
 	var lanErr error
-	if ip != "" && userID != "" {
-		if tok, dev, err := getDeviceLANToken(did, ip, userID, region); err == nil && tok != "" {
+	// Local UDP 54321 on newer PC02 firmware can crash/restart miio_client or stall 2s+;
+	// use cloud MIoT directly by default unless lan_zoom=1 is explicitly opted in.
+	if tryLAN && ip != "" && userID != "" && st.shouldTryLAN() {
+		if tok, _, err := getDeviceLANToken(did, ip, userID, region); err == nil && tok != "" {
 			reqJSON := fmt.Sprintf(`{"id":%d,"method":"get_properties","params":[{"did":"%s","siid":%d,"piid":%d}]}`, id, did, pc02ZoomSIID, pc02ZoomPIID)
-			if resp, err := miioLANCall(ip, tok, reqJSON); err == nil {
+			if resp, err := miioLANCallTimeout(ip, tok, reqJSON, pc02ZoomLANTimeout); err == nil {
 				if val, err := parseMIoTZoomPropResp(resp, true); err == nil {
+					st.markLANResult(true)
 					return val, "lan", nil
 				} else {
 					lanErr = err
 				}
 			} else {
 				lanErr = err
-				dev.clearToken()
+				st.markLANResult(false)
 			}
 		} else {
 			lanErr = err
@@ -263,6 +320,10 @@ func (defaultZoomTransport) GetZoomRatio(did, ip, userID, region string) (int, s
 }
 
 func (defaultZoomTransport) SetZoomRatio(did, ip, userID, region string, ratio int) (string, error) {
+	return setZoomRatioWithLAN(did, ip, userID, region, ratio, false)
+}
+
+func setZoomRatioWithLAN(did, ip, userID, region string, ratio int, tryLAN bool) (string, error) {
 	ratio = clampZoomRatio(ratio)
 	st := getZoomState(did)
 	id := st.reqID.Add(1)
@@ -272,18 +333,19 @@ func (defaultZoomTransport) SetZoomRatio(did, ip, userID, region string, ratio i
 	}
 
 	var lanErr error
-	if ip != "" && userID != "" {
-		if tok, dev, err := getDeviceLANToken(did, ip, userID, region); err == nil && tok != "" {
+	if tryLAN && ip != "" && userID != "" && st.shouldTryLAN() {
+		if tok, _, err := getDeviceLANToken(did, ip, userID, region); err == nil && tok != "" {
 			reqJSON := fmt.Sprintf(`{"id":%d,"method":"set_properties","params":[{"did":"%s","siid":%d,"piid":%d,"value":%d}]}`, id, did, pc02ZoomSIID, pc02ZoomPIID, ratio)
-			if resp, err := miioLANCall(ip, tok, reqJSON); err == nil {
+			if resp, err := miioLANCallTimeout(ip, tok, reqJSON, pc02ZoomLANTimeout); err == nil {
 				if _, err := parseMIoTZoomPropResp(resp, false); err == nil {
+					st.markLANResult(true)
 					return "lan", nil
 				} else {
 					lanErr = err
 				}
 			} else {
 				lanErr = err
-				dev.clearToken()
+				st.markLANResult(false)
 			}
 		} else {
 			lanErr = err
@@ -306,6 +368,25 @@ func (defaultZoomTransport) SetZoomRatio(did, ip, userID, region string, ratio i
 	return "", fmt.Errorf("zoom set failed: %v", lanErr)
 }
 
+func warmupZoomStates() {
+	for _, dev := range discoverLANMotionDevices() {
+		if !supportsZoomModel(dev.model) {
+			continue
+		}
+		ep := zoomEndpoint{
+			did:    dev.did,
+			ip:     dev.ip,
+			model:  dev.model,
+			userID: dev.userID,
+			region: dev.region,
+		}
+		go func(e zoomEndpoint) {
+			r := ensureZoomSynced(e)
+			log.Debug().Str("did", e.did).Int("ratio", r).Msg("[xiaomi] zoom state warmed up")
+		}(ep)
+	}
+}
+
 func ensureZoomSynced(ep zoomEndpoint) int {
 	st := getZoomState(ep.did)
 	st.mu.Lock()
@@ -316,30 +397,71 @@ func ensureZoomSynced(ep zoomEndpoint) int {
 	}
 	st.mu.Unlock()
 
-	val, via, err := activeZoomTransport.GetZoomRatio(ep.did, ep.ip, ep.userID, ep.region)
+	st.opMu.Lock()
+	defer st.opMu.Unlock()
+
+	st.mu.Lock()
+	if st.synced {
+		r := st.ratio
+		st.mu.Unlock()
+		return r
+	}
+	st.mu.Unlock()
+
+	var val int
+	var via string
+	var err error
+	if ep.lanZoom {
+		if _, isDefault := activeZoomTransport.(defaultZoomTransport); isDefault {
+			val, via, err = getZoomRatioWithLAN(ep.did, ep.ip, ep.userID, ep.region, true)
+		} else {
+			val, via, err = activeZoomTransport.GetZoomRatio(ep.did, ep.ip, ep.userID, ep.region)
+		}
+	} else {
+		val, via, err = activeZoomTransport.GetZoomRatio(ep.did, ep.ip, ep.userID, ep.region)
+	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if err == nil {
 		st.ratio = clampZoomRatio(val)
 		st.lastVia = via
 		st.synced = true
+		st.lastSync = time.Now()
 	} else if !st.synced {
+		// Keep synced=false so subsequent commands re-attempt sync rather than trusting a stale 1.0x assumption.
 		st.ratio = pc02ZoomMin
-		st.synced = true
 	}
 	return st.ratio
 }
 
 func applyZoomRatio(ep zoomEndpoint, target int) (int, string, error) {
 	target = clampZoomRatio(target)
-	via, err := activeZoomTransport.SetZoomRatio(ep.did, ep.ip, ep.userID, ep.region, target)
+	st := getZoomState(ep.did)
+	st.opMu.Lock()
+	defer st.opMu.Unlock()
+
+	var via string
+	var err error
+	if ep.lanZoom {
+		if _, isDefault := activeZoomTransport.(defaultZoomTransport); isDefault {
+			via, err = setZoomRatioWithLAN(ep.did, ep.ip, ep.userID, ep.region, target, true)
+		} else {
+			via, err = activeZoomTransport.SetZoomRatio(ep.did, ep.ip, ep.userID, ep.region, target)
+		}
+	} else {
+		via, err = activeZoomTransport.SetZoomRatio(ep.did, ep.ip, ep.userID, ep.region, target)
+	}
 	if err != nil {
+		// Invalidate cached sync state because hardware may have changed even if response parsing/network failed.
+		st.mu.Lock()
+		st.synced = false
+		st.mu.Unlock()
 		return 0, "", err
 	}
-	st := getZoomState(ep.did)
 	st.mu.Lock()
 	st.ratio = target
 	st.synced = true
+	st.lastSync = time.Now()
 	st.lastVia = via
 	st.mu.Unlock()
 
@@ -348,6 +470,7 @@ func applyZoomRatio(ep zoomEndpoint, target int) (int, string, error) {
 }
 
 func stopContinuousZoomLocked(st *zoomDeviceState) {
+	st.gen++
 	if st.stopCh != nil {
 		close(st.stopCh)
 		st.stopCh = nil
@@ -405,7 +528,7 @@ func (onvifPTZBridge) RelativeZoom(streamName string, delta float64) error {
 		}
 	}
 	next := clampZoomRatio(cur + step)
-	if next == cur {
+	if next == cur && !(step < 0 && cur == pc02ZoomMin) {
 		return nil
 	}
 	_, _, err := applyZoomRatio(ep, next)
@@ -428,12 +551,14 @@ func (onvifPTZBridge) ContinuousZoom(streamName string, velocity float64) error 
 	}
 	stopCh := make(chan struct{})
 	st.stopCh = stopCh
+	gen := st.gen
 	st.mu.Unlock()
 
 	// Immediate first step so a quick click on '+' / '-' responds instantly.
 	cur := ensureZoomSynced(ep)
 	next := clampZoomRatio(cur + step)
-	if next != cur {
+	// Always dispatch when zooming out at min boundary so an out-of-sync camera can never get stuck zoomed in.
+	if next != cur || (step < 0 && cur == pc02ZoomMin) {
 		if _, _, err := applyZoomRatio(ep, next); err != nil {
 			st.mu.Lock()
 			if st.stopCh == stopCh {
@@ -453,45 +578,51 @@ func (onvifPTZBridge) ContinuousZoom(streamName string, velocity float64) error 
 	}
 
 	go func() {
-		ticker := time.NewTicker(pc02ZoomStepInterval)
 		deadline := time.NewTimer(pc02ZoomMaxContinuous)
-		defer ticker.Stop()
 		defer deadline.Stop()
 
 		for {
+			wait := time.NewTimer(pc02ZoomStepInterval)
 			select {
 			case <-stopCh:
+				wait.Stop()
 				return
 			case <-deadline.C:
+				wait.Stop()
 				st.mu.Lock()
 				if st.stopCh == stopCh {
 					stopContinuousZoomLocked(st)
 				}
 				st.mu.Unlock()
 				return
-			case <-ticker.C:
-				st.mu.Lock()
-				cur := st.ratio
-				st.mu.Unlock()
+			case <-wait.C:
+			}
 
-				next := clampZoomRatio(cur + step)
-				if next == cur {
-					st.mu.Lock()
-					if st.stopCh == stopCh {
-						stopContinuousZoomLocked(st)
-					}
-					st.mu.Unlock()
-					return
+			st.mu.Lock()
+			if st.gen != gen {
+				st.mu.Unlock()
+				return
+			}
+			cur := st.ratio
+			st.mu.Unlock()
+
+			next := clampZoomRatio(cur + step)
+			if next == cur {
+				st.mu.Lock()
+				if st.stopCh == stopCh {
+					stopContinuousZoomLocked(st)
 				}
-				if _, _, err := applyZoomRatio(ep, next); err != nil {
-					log.Warn().Err(err).Str("did", ep.did).Msg("[xiaomi] continuous zoom step failed")
-					st.mu.Lock()
-					if st.stopCh == stopCh {
-						stopContinuousZoomLocked(st)
-					}
-					st.mu.Unlock()
-					return
+				st.mu.Unlock()
+				return
+			}
+			if _, _, err := applyZoomRatio(ep, next); err != nil {
+				log.Warn().Err(err).Str("did", ep.did).Msg("[xiaomi] continuous zoom step failed")
+				st.mu.Lock()
+				if st.stopCh == stopCh {
+					stopContinuousZoomLocked(st)
 				}
+				st.mu.Unlock()
+				return
 			}
 		}
 	}()
@@ -514,7 +645,18 @@ func apiXiaomiZoom(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		if r.URL.Query().Get("refresh") == "1" {
-			val, via, err := activeZoomTransport.GetZoomRatio(ep.did, ep.ip, ep.userID, ep.region)
+			var val int
+	var via string
+	var err error
+	if ep.lanZoom {
+		if _, isDefault := activeZoomTransport.(defaultZoomTransport); isDefault {
+			val, via, err = getZoomRatioWithLAN(ep.did, ep.ip, ep.userID, ep.region, true)
+		} else {
+			val, via, err = activeZoomTransport.GetZoomRatio(ep.did, ep.ip, ep.userID, ep.region)
+		}
+	} else {
+		val, via, err = activeZoomTransport.GetZoomRatio(ep.did, ep.ip, ep.userID, ep.region)
+	}
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadGateway)
 				return

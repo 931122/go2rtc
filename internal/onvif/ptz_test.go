@@ -208,12 +208,16 @@ func TestONVIFZoomDispatchAndSpaces(t *testing.T) {
 
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:ContinuousMove><tptz:ProfileToken>cam_zoom</tptz:ProfileToken><tptz:Velocity><tt:Zoom x="0.5"/></tptz:Velocity></tptz:ContinuousMove></s:Body></s:Envelope>`)
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:Stop><tptz:ProfileToken>cam_zoom</tptz:ProfileToken><tptz:PanTilt>false</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop></s:Body></s:Envelope>`)
+	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:Stop><tptz:ProfileToken>cam_zoom</tptz:ProfileToken><tptz:Zoom>true</tptz:Zoom></tptz:Stop></s:Body></s:Envelope>`)
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:RelativeMove><tptz:ProfileToken>cam_zoom</tptz:ProfileToken><tptz:Translation><tt:Zoom x="-0.2"/></tptz:Translation></tptz:RelativeMove></s:Body></s:Envelope>`)
 	call("/onvif/ptz_service", `<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><tptz:AbsoluteMove><tptz:ProfileToken>cam_zoom</tptz:ProfileToken><tptz:Position><tt:Zoom x="0.8"/></tptz:Position></tptz:AbsoluteMove></s:Body></s:Envelope>`)
 
-	wantOps := []string{"cont:+", "cont:0", "rel", "abs"}
+	wantOps := []string{"cont:+", "cont:0", "cont:0", "rel", "abs"}
 	if !reflect.DeepEqual(mock.zoomOps, wantOps) {
 		t.Fatalf("zoomOps = %v, want %v", mock.zoomOps, wantOps)
+	}
+	if len(mock.getMoves()) != 0 {
+		t.Fatalf("zoom-only Stop must not emit PanTilt stop, got moves=%v", mock.getMoves())
 	}
 	if math.Abs(mock.zoomPos-0.8) > 1e-6 {
 		t.Fatalf("zoomPos = %v, want 0.8", mock.zoomPos)

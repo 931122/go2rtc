@@ -449,6 +449,13 @@ var miioHelloPacket = []byte{
 }
 
 func miioLANCall(ip, tokenHex, reqJSON string) ([]byte, error) {
+	return miioLANCallTimeout(ip, tokenHex, reqJSON, 2*time.Second)
+}
+
+func miioLANCallTimeout(ip, tokenHex, reqJSON string, timeout time.Duration) ([]byte, error) {
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
 	tok, err := hex.DecodeString(tokenHex)
 	if err != nil || len(tok) != 16 {
 		return nil, fmt.Errorf("miio: invalid token length")
@@ -456,12 +463,12 @@ func miioLANCall(ip, tokenHex, reqJSON string) ([]byte, error) {
 	key := miioMD5(tok)
 	iv := miioMD5(key, tok)
 
-	conn, err := net.DialTimeout("udp4", net.JoinHostPort(ip, "54321"), 2*time.Second)
+	conn, err := net.DialTimeout("udp4", net.JoinHostPort(ip, "54321"), timeout)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(timeout))
 
 	if _, err = conn.Write(miioHelloPacket); err != nil {
 		return nil, err

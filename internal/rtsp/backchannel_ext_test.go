@@ -74,11 +74,12 @@ func TestRTSPServerONVIFBackchannelNegotiation(t *testing.T) {
 						Codecs:    []*core.Codec{{Name: core.CodecAAC, ClockRate: 16000, PayloadType: 97}},
 					},
 					{
-						Kind:      core.KindAudio,
-						Direction: core.DirectionSendonly,
+						Kind:           core.KindAudio,
+						Direction:      core.DirectionSendonly,
+						AllowTranscode: true,
 						Codecs: []*core.Codec{
 							{Name: core.CodecPCMU, ClockRate: 8000, PayloadType: 0},
-							{Name: core.CodecAAC, ClockRate: 16000, PayloadType: 104},
+							{Name: core.CodecAAC, ClockRate: 16000, PayloadType: 104, FmtpLine: "profile-level-id=15; streamtype=5; mode=AAC-hbr; config=1408;SizeLength=13; IndexLength=3; IndexDeltaLength=3; Profile=1;"},
 						},
 					},
 				},

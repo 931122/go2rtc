@@ -163,11 +163,15 @@ func rtspHandler(rawURL string) (core.Producer, error) {
 func tcpHandler(conn *rtsp.Conn) {
 	var name string
 	var closer func()
+	var onvifBackchannel bool
 
 	trace := log.Trace().Enabled()
 	level := zerolog.WarnLevel
 
 	conn.Listen(func(msg any) {
+		if req, ok := msg.(*tcp.Request); ok && req.Method == rtsp.MethodDescribe {
+			onvifBackchannel = hasONVIFBackchannelHeader(req)
+		}
 		if trace {
 			switch msg := msg.(type) {
 			case *tcp.Request:
@@ -219,6 +223,8 @@ func tcpHandler(conn *rtsp.Conn) {
 						{Name: core.CodecAAC, ClockRate: 16000},
 					},
 				})
+			} else if onvifBackchannel {
+				conn.Medias = append(conn.Medias, onvifBackchannelMedia())
 			}
 
 			if s := query.Get("pkt_size"); s != "" {

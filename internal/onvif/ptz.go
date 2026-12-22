@@ -707,8 +707,7 @@ func handlePTZ(operation string, body []byte, cam *virtualCamera) ([]byte, bool)
 		e := onvif.NewEnvelope()
 		e.Appendf(`<trt:%sResponse />`, operation)
 		return e.Bytes(), true
-	case "GetAudioOutputs", "GetAudioOutputConfigurations", "GetAudioDecoderConfigurations",
-		"GetAudioDecoderConfigurationOptions", "GetVideoSourceModes", "GetOSDs",
+	case "GetVideoSourceModes", "GetOSDs",
 		"SetVideoEncoderConfiguration", "SetAudioEncoderConfiguration",
 		"GetCompatibleVideoEncoderConfigurations", "GetCompatibleAudioEncoderConfigurations":
 		e := onvif.NewEnvelope()

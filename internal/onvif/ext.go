@@ -71,6 +71,8 @@ func handleExtONVIF(w http.ResponseWriter, r *http.Request, cam *virtualCamera) 
 			b = onvif.GetEventsServiceCapabilitiesResponse()
 		} else if isPTZCapabilitiesRequest(r, b) {
 			b = onvif.GetPTZServiceCapabilitiesResponse()
+		} else if isDeviceIOCapabilitiesRequest(b) {
+			b = onvif.GetDeviceIOServiceCapabilitiesResponse(cam.hasAudioOut())
 		} else if isDeviceCapabilitiesRequest(r, b) {
 			b = onvif.GetDeviceServiceCapabilitiesResponse()
 		} else {
@@ -132,10 +134,10 @@ func handleExtONVIF(w http.ResponseWriter, r *http.Request, cam *virtualCamera) 
 
 	case onvif.DeviceGetCapabilities:
 		// important for Hass: Media section
-		b = onvif.ExtGetCapabilitiesResponse(r.Host)
+		b = onvif.ExtGetCapabilitiesResponseWithAudioOut(r.Host, cam.hasAudioOut())
 
 	case onvif.DeviceGetServices:
-		b = onvif.ExtGetServicesResponse(r.Host)
+		b = onvif.ExtGetServicesResponseWithAudioOut(r.Host, cam.hasAudioOut())
 
 	case onvif.DeviceGetDeviceInformation:
 		// important for Hass: SerialNumber (unique server ID)
@@ -161,7 +163,7 @@ func handleExtONVIF(w http.ResponseWriter, r *http.Request, cam *virtualCamera) 
 
 	case onvif.MediaGetProfile:
 		token := onvif.FindTagValue(b, "ProfileToken")
-		b = onvif.GetProfileResponseWithConfig(streamConfigFor(token))
+		b = onvif.GetProfileResponseWithConfig(cam.streamConfigFor(token))
 
 	case onvif.MediaGetVideoSourceConfigurations:
 		// important for Happytime Onvif Client
@@ -190,6 +192,8 @@ func handleExtONVIF(w http.ResponseWriter, r *http.Request, cam *virtualCamera) 
 
 	default:
 		if resp, ok := handleEvents(r, operation, b, cam); ok {
+			b = resp
+		} else if resp, ok := handleAudioOut(operation, b, cam); ok {
 			b = resp
 		} else if resp, ok := handlePTZ(operation, b, cam); ok {
 			b = resp

@@ -23,6 +23,7 @@ type virtualCameraConfig struct {
 	Serial       string            `yaml:"serial"`
 	MAC          string            `yaml:"mac"`
 	Streams      []string          `yaml:"streams"`
+	Backchannel  bool              `yaml:"backchannel"`
 	PTZ          *webhookPTZConfig `yaml:"ptz"`
 }
 
@@ -35,6 +36,7 @@ type virtualCamera struct {
 	Serial       string
 	MAC          string
 	Streams      []string
+	Backchannel  bool
 	streamSet    map[string]bool
 	ptzHandler   PTZHandler
 }
@@ -134,6 +136,7 @@ func buildVirtualCameras(cfgs []virtualCameraConfig) []*virtualCamera {
 			Serial:       serial,
 			MAC:          mac,
 			Streams:      streams,
+			Backchannel:  c.Backchannel,
 			streamSet:    streamSet,
 		}
 		if c.PTZ != nil {
@@ -182,11 +185,27 @@ func (c *virtualCamera) allowedStreamMap() map[string]bool {
 	return cp
 }
 
+func (c *virtualCamera) hasAudioOut() bool {
+	return c != nil && c.Backchannel
+}
+
+func (c *virtualCamera) streamConfigFor(name string) onvif.StreamConfig {
+	cfg := streamConfigFor(name)
+	cfg.HasAudioOut = c.hasAudioOut()
+	return cfg
+}
+
 func (c *virtualCamera) streamConfigs() []onvif.StreamConfig {
 	if c == nil {
 		return allStreamConfigs()
 	}
-	return streamConfigsForNames(c.Streams)
+	cfgs := streamConfigsForNames(c.Streams)
+	if c.Backchannel {
+		for i := range cfgs {
+			cfgs[i].HasAudioOut = true
+		}
+	}
+	return cfgs
 }
 
 func (c *virtualCamera) ptzStreamNames() []string {

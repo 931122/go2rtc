@@ -26,7 +26,7 @@ const (
 	EventsUnsubscribe                 = "Unsubscribe"
 )
 
-const extPrefix1 = `<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" xmlns:tev="http://www.onvif.org/ver10/events/wsdl" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:wsa="http://www.w3.org/2005/08/addressing" xmlns:wstop="http://docs.oasis-open.org/wsn/t-1" xmlns:tns1="http://www.onvif.org/ver10/topics">`
+const extPrefix1 = `<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema" xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:tmd="http://www.onvif.org/ver10/deviceIO/wsdl" xmlns:trt="http://www.onvif.org/ver10/media/wsdl" xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" xmlns:tev="http://www.onvif.org/ver10/events/wsdl" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:wsa="http://www.w3.org/2005/08/addressing" xmlns:wstop="http://docs.oasis-open.org/wsn/t-1" xmlns:tns1="http://www.onvif.org/ver10/topics">`
 
 func NewExtEnvelope() *Envelope {
 	e := &Envelope{buf: make([]byte, 0, 1024)}
@@ -35,6 +35,14 @@ func NewExtEnvelope() *Envelope {
 }
 
 func ExtGetCapabilitiesResponse(host string) []byte {
+	return ExtGetCapabilitiesResponseWithAudioOut(host, false)
+}
+
+func ExtGetCapabilitiesResponseWithAudioOut(host string, hasAudioOut bool) []byte {
+	audioOutputs := 0
+	if hasAudioOut {
+		audioOutputs = 1
+	}
 	e := NewExtEnvelope()
 	e.Appendf(`<tds:GetCapabilitiesResponse>
 	<tds:Capabilities>
@@ -93,12 +101,24 @@ func ExtGetCapabilitiesResponse(host string) []byte {
 				<tt:VideoSources>1</tt:VideoSources>
 				<tt:VideoOutputs>0</tt:VideoOutputs>
 				<tt:AudioSources>1</tt:AudioSources>
-				<tt:AudioOutputs>0</tt:AudioOutputs>
+				<tt:AudioOutputs>%d</tt:AudioOutputs>
 				<tt:RelayOutputs>0</tt:RelayOutputs>
 			</tt:DeviceIO>
 		</tt:Extension>
 	</tds:Capabilities>
-</tds:GetCapabilitiesResponse>`, host, host, host, host, host)
+</tds:GetCapabilitiesResponse>`, host, host, host, host, host, audioOutputs)
+	return e.Bytes()
+}
+
+func GetDeviceIOServiceCapabilitiesResponse(hasAudioOut bool) []byte {
+	audioOutputs := 0
+	if hasAudioOut {
+		audioOutputs = 1
+	}
+	e := NewExtEnvelope()
+	e.Appendf(`<tmd:GetServiceCapabilitiesResponse>
+	<tmd:Capabilities VideoSources="1" VideoOutputs="0" AudioSources="1" AudioOutputs="%d" RelayOutputs="0" SerialPorts="0" DigitalInputs="0"/>
+</tmd:GetServiceCapabilitiesResponse>`, audioOutputs)
 	return e.Bytes()
 }
 
@@ -138,6 +158,10 @@ func GetNetworkProtocolsResponse(httpPort, rtspPort int) []byte {
 }
 
 func ExtGetServicesResponse(host string) []byte {
+	return ExtGetServicesResponseWithAudioOut(host, false)
+}
+
+func ExtGetServicesResponseWithAudioOut(host string, hasAudioOut bool) []byte {
 	e := NewExtEnvelope()
 	e.Appendf(`<tds:GetServicesResponse>
 	<tds:Service>
@@ -159,8 +183,17 @@ func ExtGetServicesResponse(host string) []byte {
 		<tds:Namespace>http://www.onvif.org/ver10/events/wsdl</tds:Namespace>
 		<tds:XAddr>http://%s/onvif/event_service</tds:XAddr>
 		<tds:Version><tt:Major>2</tt:Major><tt:Minor>5</tt:Minor></tds:Version>
-	</tds:Service>
-</tds:GetServicesResponse>`, host, host, host, host)
+	</tds:Service>`, host, host, host, host)
+	if hasAudioOut {
+		e.Appendf(`
+	<tds:Service>
+		<tds:Namespace>http://www.onvif.org/ver10/deviceIO/wsdl</tds:Namespace>
+		<tds:XAddr>http://%s/onvif/device_service</tds:XAddr>
+		<tds:Version><tt:Major>2</tt:Major><tt:Minor>5</tt:Minor></tds:Version>
+	</tds:Service>`, host)
+	}
+	e.Append(`
+</tds:GetServicesResponse>`)
 	return e.Bytes()
 }
 
@@ -236,13 +269,14 @@ func GetNetworkInterfacesResponse(name, mac, ip string, prefix int) []byte {
 }
 
 type StreamConfig struct {
-	Name    string
-	Width   int
-	Height  int
-	FPS     int
-	Bitrate int
-	HasPTZ  bool
-	HasZoom bool
+	Name        string
+	Width       int
+	Height      int
+	FPS         int
+	Bitrate     int
+	HasPTZ      bool
+	HasZoom     bool
+	HasAudioOut bool
 }
 
 func (c StreamConfig) normalized() StreamConfig {
@@ -307,6 +341,21 @@ func appendExtProfile(e *Envelope, tag string, cfg StreamConfig) {
 	appendExtAudioEncoderConfiguration(e, "AudioEncoderConfiguration")
 	if cfg.HasPTZ {
 		appendPTZConfiguration(e, "tt:PTZConfiguration", "ptz_"+cfg.Name, cfg.HasZoom)
+	}
+	if cfg.HasAudioOut {
+		e.Append(`<tt:Extension>
+	<tt:AudioOutputConfiguration token="aoc">
+		<tt:Name>AudioOutputCfg</tt:Name>
+		<tt:UseCount>1</tt:UseCount>
+		<tt:OutputToken>audio_output_0</tt:OutputToken>
+		<tt:SendPrimacy>www.onvif.org/ver20/HalfDuplex/Client</tt:SendPrimacy>
+		<tt:OutputLevel>100</tt:OutputLevel>
+	</tt:AudioOutputConfiguration>
+	<tt:AudioDecoderConfiguration token="adc">
+		<tt:Name>AudioDecoderCfg</tt:Name>
+		<tt:UseCount>1</tt:UseCount>
+	</tt:AudioDecoderConfiguration>
+</tt:Extension>`)
 	}
 	e.Appendf(`</trt:%s>`, tag)
 }

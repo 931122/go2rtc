@@ -1,6 +1,8 @@
 package onvif
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -123,6 +125,44 @@ func TestExtractCodecResolution(t *testing.T) {
 	})
 	if w != 640 || h != 360 {
 		t.Fatalf("got %dx%d, want 640x360", w, h)
+	}
+
+	// EZVIZ/Hikvision H.265 streams placing HEVC SPS/PPS in H.264-style sprop-parameter-sets
+	w, h = extractCodecResolution(&core.Codec{
+		Name:     core.CodecH265,
+		FmtpLine: "profile-level-id=420029; packetization-mode=1; sprop-parameter-sets=QgEBAWAAAAMAAAMAAAMAAAMAlqAB4CACHFja5JMmuWdEMyIRAAAAAHAA,RAHgdrAmQA==",
+	})
+	if w != 3840 || h != 2160 {
+		t.Fatalf("got %dx%d, want 3840x2160", w, h)
+	}
+
+	w, h = extractCodecResolution(&core.Codec{
+		Name:     core.CodecH265,
+		FmtpLine: "profile-level-id=420029; packetization-mode=1; sprop-parameter-sets=QgEBAWAAAAMAAAMAAAMAAAMAXaACgIAtFja5JMmuWcBEMyIRAQAAAHA=,RAHgdrAmQA==",
+	})
+	if w != 1280 || h != 720 {
+		t.Fatalf("got %dx%d, want 1280x720", w, h)
+	}
+
+	// VPS + SPS + PPS inside sprop-parameter-sets must still pick the HEVC SPS (NALU type 33)
+	w, h = extractCodecResolution(&core.Codec{
+		Name:     core.CodecH265,
+		FmtpLine: "sprop-parameter-sets=QAEMAf//AWAAAAMAAAMAAAMAAAMAlqwJ,QgEBAWAAAAMAAAMAAAMAAAMAlqAB4CACHFja5JMmuWdEMyIRAAAAAHAA,RAHgdrAmQA==; packetization-mode=1",
+	})
+	if w != 3840 || h != 2160 {
+		t.Fatalf("got %dx%d, want 3840x2160 with leading VPS", w, h)
+	}
+
+	// In-band AVCC SPS extraction when SDP FmtpLine is stripped/empty
+	sps4k, err := base64.StdEncoding.DecodeString("QgEBAWAAAAMAAAMAAAMAAAMAlqAB4CACHFja5JMmuWdEMyIRAAAAAHAA")
+	if err != nil {
+		t.Fatalf("decode sps4k: %v", err)
+	}
+	avcc := binary.BigEndian.AppendUint32(nil, uint32(len(sps4k)))
+	avcc = append(avcc, sps4k...)
+	w, h = extractAVCCResolution(core.CodecH265, avcc)
+	if w != 3840 || h != 2160 {
+		t.Fatalf("extractAVCCResolution got %dx%d, want 3840x2160", w, h)
 	}
 }
 

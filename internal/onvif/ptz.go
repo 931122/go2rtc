@@ -2,6 +2,7 @@ package onvif
 
 import (
 	"bytes"
+	"encoding/base64"
 	"math"
 	"net/http"
 	"net/url"
@@ -14,9 +15,9 @@ import (
 	"github.com/AlexxIT/go2rtc/internal/streams"
 	"github.com/AlexxIT/go2rtc/pkg/core"
 	"github.com/AlexxIT/go2rtc/pkg/h264"
+	"github.com/AlexxIT/go2rtc/pkg/h264/annexb"
 	"github.com/AlexxIT/go2rtc/pkg/h265"
 	"github.com/AlexxIT/go2rtc/pkg/onvif"
-	"github.com/AlexxIT/go2rtc/pkg/probe"
 )
 
 type PTZDirection string
@@ -109,6 +110,9 @@ func extractCodecResolution(codec *core.Codec) (int, int) {
 	switch codec.Name {
 	case core.CodecH265:
 		_, sps, _ := h265.GetParameterSet(codec.FmtpLine)
+		if len(sps) == 0 {
+			sps = extractH265SPSFromSpropParameterSets(codec.FmtpLine)
+		}
 		if len(sps) > 0 {
 			if s := h265.DecodeSPS(sps); s != nil {
 				if w, h := s.Size(); w > 0 && h > 0 {
@@ -127,6 +131,30 @@ func extractCodecResolution(codec *core.Codec) (int, int) {
 		}
 	}
 	return 0, 0
+}
+
+// extractH265SPSFromSpropParameterSets handles cameras (e.g. EZVIZ/Hikvision)
+// that advertise H.265 in SDP rtpmap but place HEVC SPS/PPS in H.264-style
+// sprop-parameter-sets instead of sprop-vps/sprop-sps/sprop-pps.
+func extractH265SPSFromSpropParameterSets(fmtp string) []byte {
+	raw := core.Between(fmtp, "sprop-parameter-sets=", ";")
+	if raw == "" {
+		return nil
+	}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		b, err := base64.StdEncoding.DecodeString(part)
+		if err != nil || len(b) < 2 {
+			continue
+		}
+		if ((b[0] >> 1) & 0x3F) == h265.NALUTypeSPS {
+			return b
+		}
+	}
+	return nil
 }
 
 func probeStreamResolution(name string) (int, int) {
@@ -187,17 +215,153 @@ func doProbeStreamResolution(name string) (int, int) {
 		defer xiaomiProbe.Unlock()
 	}
 
-	cons := probe.Create("onvif", url.Values{"video": {"all"}})
+	cons := newResolutionProbe()
 	if err := st.AddConsumer(cons); err != nil {
 		log.Debug().Err(err).Str("stream", name).Msg("[onvif] auto-probe resolution failed")
 		return 0, 0
 	}
 	defer st.RemoveConsumer(cons)
 
-	for _, sender := range cons.Senders {
-		if w, h := extractCodecResolution(sender.Codec); w > 0 && h > 0 {
-			return w, h
+	if w, h := cons.result(); w > 0 && h > 0 {
+		return w, h
+	}
+
+	// Wait briefly for an in-band SPS packet when SDP lacks valid sprop-sps (e.g. EZVIZ H.265).
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-cons.done:
+	case <-timer.C:
+	}
+
+	return cons.result()
+}
+
+type resolutionProbe struct {
+	core.Connection
+	once   sync.Once
+	done   chan struct{}
+	width  int
+	height int
+}
+
+func newResolutionProbe() *resolutionProbe {
+	return &resolutionProbe{
+		Connection: core.Connection{
+			ID:         core.NewID(),
+			FormatName: "onvif",
+			Medias:     core.ParseQuery(url.Values{"video": {"all"}}),
+		},
+		done: make(chan struct{}),
+	}
+}
+
+func (p *resolutionProbe) record(w, h int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	p.once.Do(func() {
+		p.width = w
+		p.height = h
+		close(p.done)
+	})
+}
+
+func (p *resolutionProbe) result() (int, int) {
+	select {
+	case <-p.done:
+		return p.width, p.height
+	default:
+		return 0, 0
+	}
+}
+
+func (p *resolutionProbe) AddTrack(media *core.Media, codec *core.Codec, track *core.Receiver) error {
+	if w, h := extractCodecResolution(track.Codec); w > 0 && h > 0 {
+		p.record(w, h)
+		return nil
+	}
+
+	name := track.Codec.Name
+	if name != core.CodecH265 && name != core.CodecH264 {
+		return nil
+	}
+
+	sender := core.NewSender(media, track.Codec)
+	inspectAVCC := func(pkt *core.Packet) {
+		if w, h := extractAVCCResolution(name, pkt.Payload); w > 0 && h > 0 {
+			p.record(w, h)
 		}
+	}
+
+	if track.Codec.IsRTP() {
+		switch name {
+		case core.CodecH265:
+			depay := h265.RTPDepay(track.Codec, inspectAVCC)
+			sender.Handler = func(pkt *core.Packet) {
+				if len(pkt.Payload) >= 2 && ((pkt.Payload[0]>>1)&0x3F) == h265.NALUTypeSPS {
+					if s := h265.DecodeSPS(pkt.Payload); s != nil {
+						if w, h := s.Size(); w > 0 && h > 0 {
+							p.record(int(w), int(h))
+							return
+						}
+					}
+				}
+				depay(pkt)
+			}
+		case core.CodecH264:
+			depay := h264.RTPDepay(track.Codec, inspectAVCC)
+			sender.Handler = func(pkt *core.Packet) {
+				if len(pkt.Payload) >= 2 && (pkt.Payload[0]&0x1F) == h264.NALUTypeSPS {
+					if s := h264.DecodeSPS(pkt.Payload); s != nil {
+						if w, h := s.Size(); w > 0 && h > 0 {
+							p.record(int(w), int(h))
+							return
+						}
+					}
+				}
+				depay(pkt)
+			}
+		}
+	} else {
+		sender.Handler = inspectAVCC
+	}
+
+	sender.HandleRTP(track)
+	p.Senders = append(p.Senders, sender)
+	return nil
+}
+
+func (p *resolutionProbe) Start() error {
+	return nil
+}
+
+func extractAVCCResolution(codecName string, avcc []byte) (int, int) {
+	for len(avcc) > 0 {
+		size := annexb.AVCCNALUSize(avcc)
+		if size == 0 || size > len(avcc) {
+			break
+		}
+		nalu := avcc[4:size]
+		switch codecName {
+		case core.CodecH265:
+			if h265.NALUType(avcc[:size]) == h265.NALUTypeSPS {
+				if s := h265.DecodeSPS(nalu); s != nil {
+					if w, h := s.Size(); w > 0 && h > 0 {
+						return int(w), int(h)
+					}
+				}
+			}
+		case core.CodecH264:
+			if h264.NALUType(avcc[:size]) == h264.NALUTypeSPS {
+				if s := h264.DecodeSPS(nalu); s != nil {
+					if w, h := s.Size(); w > 0 && h > 0 {
+						return int(w), int(h)
+					}
+				}
+			}
+		}
+		avcc = avcc[size:]
 	}
 	return 0, 0
 }

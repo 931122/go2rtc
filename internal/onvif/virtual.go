@@ -16,13 +16,14 @@ import (
 )
 
 type virtualCameraConfig struct {
-	Name         string   `yaml:"name"`
-	Listen       string   `yaml:"listen"`
-	Manufacturer string   `yaml:"manufacturer"`
-	Model        string   `yaml:"model"`
-	Serial       string   `yaml:"serial"`
-	MAC          string   `yaml:"mac"`
-	Streams      []string `yaml:"streams"`
+	Name         string            `yaml:"name"`
+	Listen       string            `yaml:"listen"`
+	Manufacturer string            `yaml:"manufacturer"`
+	Model        string            `yaml:"model"`
+	Serial       string            `yaml:"serial"`
+	MAC          string            `yaml:"mac"`
+	Streams      []string          `yaml:"streams"`
+	PTZ          *webhookPTZConfig `yaml:"ptz"`
 }
 
 type virtualCamera struct {
@@ -35,6 +36,7 @@ type virtualCamera struct {
 	MAC          string
 	Streams      []string
 	streamSet    map[string]bool
+	ptzHandler   PTZHandler
 }
 
 type discoveryTarget struct {
@@ -67,6 +69,9 @@ func initVirtualCameras() {
 	virtualCamMu.Unlock()
 
 	for _, cam := range cams {
+		if cam.ptzHandler != nil {
+			RegisterPTZHandler(cam.ptzHandler)
+		}
 		c := cam
 		go c.serveHTTP()
 	}
@@ -120,7 +125,7 @@ func buildVirtualCameras(cfgs []virtualCameraConfig) []*virtualCamera {
 			continue
 		}
 
-		out = append(out, &virtualCamera{
+		cam := &virtualCamera{
 			Name:         name,
 			Listen:       listen,
 			Port:         port,
@@ -130,7 +135,13 @@ func buildVirtualCameras(cfgs []virtualCameraConfig) []*virtualCamera {
 			MAC:          mac,
 			Streams:      streams,
 			streamSet:    streamSet,
-		})
+		}
+		if c.PTZ != nil {
+			if h := newWebhookPTZHandler(name, streams, c.PTZ); h != nil {
+				cam.ptzHandler = h
+			}
+		}
+		out = append(out, cam)
 	}
 	return out
 }
